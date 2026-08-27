@@ -2,12 +2,12 @@
 
 ## Prerequisites
 
-- **macOS 11+** (Big Sur or later recommended)
+- **macOS 13+** (Ventura or later; tested on Tahoe 26.3)
 - **Node.js 18+** — install via [nodejs.org](https://nodejs.org) or Homebrew:
   ```bash
   brew install node
   ```
-- **Xcode Command Line Tools** (for native module compilation):
+- **Xcode Command Line Tools** (for native module compilation and codesign):
   ```bash
   xcode-select --install
   ```
@@ -35,16 +35,30 @@ npm run dist:mac
 This will:
 - Build the React renderer (`vite build`)
 - Compile Electron TypeScript (`tsc -p electron/tsconfig.json`)
-- Package everything into a `.dmg` installer using `electron-builder`
+- Package into a `.dmg` with **ad-hoc signing** and **hardened runtime** enabled
+- Apply entitlements from `build/entitlements.mac.plist`
 
 The output will be in `dist-app/`:
 - `WeatherRadar Tracker-<version>.dmg` — drag-and-drop installer
 - `mac-arm64/` or `mac-x64/` — unpacked `.app` bundle
 
-### 2. Architecture notes
+### 2. Post-build Gatekeeper fix (REQUIRED for Tahoe 26.3)
+
+macOS Tahoe has significantly tightened Gatekeeper. Even ad-hoc signed apps get blocked. Run the post-build script:
+
+```bash
+bash scripts/mac-post-install.sh
+```
+
+This will:
+- Remove quarantine attributes (`xattr -cr`)
+- Ad-hoc sign the `.app` bundle
+- Register with Gatekeeper (`spctl --add`)
+
+### 3. Architecture notes
 
 electron-builder will produce builds for the host architecture:
-- On **Apple Silicon** (M1/M2/M3) → `arm64` build
+- On **Apple Silicon** (M1/M2/M3/M4) → `arm64` build
 - On **Intel** Macs → `x64` build
 
 To build a **Universal** binary (both architectures):
@@ -53,22 +67,90 @@ To build a **Universal** binary (both architectures):
 npm run build && electron-builder --mac --universal
 ```
 
-### 3. Code signing (optional but recommended for distribution)
+## Running on macOS Tahoe 26.3 — Gatekeeper Bypass
 
-For local or personal use, code signing is not required. To distribute:
+Tahoe 26.3 blocks unsigned/ad-hoc apps more aggressively than previous macOS versions. The right-click → Open trick often **does not work** anymore.
 
-1. Enroll in the [Apple Developer Program](https://developer.apple.com/programs/)
-2. Set environment variables:
+### Method 1: Post-build script (recommended)
+
+```bash
+bash scripts/mac-post-install.sh
+open "dist-app/mac-arm64/WeatherRadar Tracker.app"
+```
+
+### Method 2: Manual quarantine removal
+
+If the app is already in Applications:
+
+```bash
+sudo xattr -rd com.apple.quarantine "/Applications/WeatherRadar Tracker.app"
+codesign --force --deep --sign - "/Applications/WeatherRadar Tracker.app"
+open "/Applications/WeatherRadar Tracker.app"
+```
+
+### Method 3: Disable Gatekeeper temporarily
+
+```bash
+sudo spctl --master-disable
+# Open the app
+open "/Applications/WeatherRadar Tracker.app"
+# Re-enable Gatekeeper after
+sudo spctl --master-enable
+```
+
+To check Gatekeeper status:
+```bash
+spctl --status
+```
+
+### Method 4: System Settings bypass
+
+1. Try to open the app (it will show a security warning)
+2. Go to **System Settings** → **Privacy & Security**
+3. Scroll down to the security message about "WeatherRadar Tracker"
+4. Click **Open Anyway**
+5. If this option doesn't appear, use Method 2 or 3 above
+
+**Note for Tahoe**: Method 4 may not show the "Open Anyway" button. Use the terminal methods instead.
+
+## Entitlements
+
+The app uses `build/entitlements.mac.plist` which grants:
+
+| Entitlement | Purpose |
+|-------------|---------|
+| `allow-unsigned-executable-memory` | Electron requires this for V8 engine |
+| `allow-jit` | V8 JIT compilation |
+| `disable-library-validation` | Load Electron framework libraries |
+| `network.client` | Outbound API calls (NDBC, Argo, RainViewer, etc.) |
+| `network.server` | Local WebSocket for Blitzortung lightning |
+| `allow-dyld-environment-variables` | Electron runtime support |
+| `app-sandbox` = false | App needs unrestricted network access |
+
+## Code Signing (for distribution to others)
+
+### Ad-hoc signing (no Apple Developer account needed)
+
+This is what the build does by default (`"sign": "-"` in package.json). The app will run on **your** Mac but will be blocked on other Macs unless they also run the post-build script.
+
+### Developer ID signing (for distribution to anyone)
+
+1. Enroll in the [Apple Developer Program](https://developer.apple.com/programs/) ($99/year)
+2. Create a **Developer ID Application** certificate in Apple Developer portal
+3. Import it to your Mac's Keychain
+4. Set environment variables:
    ```bash
-   export CSC_LINK="path/to/your/developer-id-certificate.p12"
-   export CSC_KEY_PASSWORD="your-password"
+   export CSC_LINK="Developer ID Application: Your Name (TEAMID)"
+   # Or use the keychain directly — electron-builder finds it automatically
    ```
-3. Run the build:
+5. Build:
    ```bash
    npm run dist:mac
    ```
 
-For notarization (required for Gatekeeper compatibility on macOS 10.15+):
+### Notarization (required for Gatekeeper compatibility on macOS 10.15+)
+
+After signing with a Developer ID, notarize the app:
 
 ```bash
 export APPLE_ID="your-apple-id@email.com"
@@ -77,21 +159,20 @@ export APPLE_TEAM_ID="your-team-id"
 npm run dist:mac
 ```
 
-electron-builder will automatically notarize the app after signing.
+electron-builder will automatically notarize after signing. Get an app-specific password at [appleid.apple.com](https://appleid.apple.com) → Account → App-Specific Passwords.
 
 ## Running the Built App
 
 ### From DMG:
-1. Open the `.dmg` file
-2. Drag **WeatherRadar Tracker** to your **Applications** folder
-3. Launch from Applications or Spotlight
+1. Run `bash scripts/mac-post-install.sh` (or manually remove quarantine)
+2. Open the `.dmg` file
+3. Drag **WeatherRadar Tracker** to your **Applications** folder
+4. Launch from Applications or Spotlight
 
-### First launch warning:
-If the app is not code-signed, macOS will show "WeatherRadar Tracker cannot be opened because it is from an unidentified developer."
-
-To bypass:
-- **Right-click** the app → **Open** → **Open** in the dialog
-- Or go to **System Settings** → **Privacy & Security** → click **Open Anyway**
+### From terminal:
+```bash
+open "dist-app/mac-arm64/WeatherRadar Tracker.app"
+```
 
 ## App Icon
 
@@ -101,7 +182,6 @@ To add a custom icon:
 1. Create a 1024x1024 PNG of your icon
 2. Convert to `.icns` using:
    ```bash
-   # Using iconutil (built into macOS)
    mkdir icon.iconset
    sips -z 16 16     icon.png --out icon.iconset/icon_16x16.png
    sips -z 32 32     icon.png --out icon.iconset/icon_16x16@2x.png
@@ -118,6 +198,26 @@ To add a custom icon:
    ```
 
 ## Troubleshooting
+
+### "WeatherRadar Tracker cannot be opened because it is from an unidentified developer"
+This is Gatekeeper blocking the ad-hoc signed app. Run:
+```bash
+sudo xattr -rd com.apple.quarantine "/Applications/WeatherRadar Tracker.app"
+```
+
+### "The application cannot be opened for the developer cannot be verified"
+Tahoe-specific issue. Run:
+```bash
+sudo spctl --master-disable
+open "/Applications/WeatherRadar Tracker.app"
+sudo spctl --master-enable
+```
+
+### App crashes immediately on launch
+The entitlements may not have been applied. Re-sign manually:
+```bash
+codesign --force --deep --sign - --entitlements build/entitlements.mac.plist "/Applications/WeatherRadar Tracker.app"
+```
 
 ### "Electron failed to install"
 ```bash
@@ -148,9 +248,27 @@ npm run dev
 
 ```
 dist-app/
-├── WeatherRadar Tracker-1.0.0.dmg      # macOS installer
-├── WeatherRadar Tracker-1.0.0-arm64.dmg # Apple Silicon specific
+├── WeatherRadar Tracker-1.0.0.dmg          # macOS installer
+├── WeatherRadar Tracker-1.0.0-arm64.dmg     # Apple Silicon specific
 ├── mac-arm64/
-│   └── WeatherRadar Tracker.app         # Unpacked app bundle
-└── builder-effective-config.yaml        # Build config used
+│   └── WeatherRadar Tracker.app             # Unpacked app bundle
+└── builder-effective-config.yaml            # Build config used
+```
+
+## Quick Start Summary (Tahoe 26.3)
+
+```bash
+# 1. Clone and install
+git clone https://github.com/harrythebear18-lab/WeatherRadar.git
+cd WeatherRadar
+npm install
+
+# 2. Build
+npm run dist:mac
+
+# 3. Fix Gatekeeper
+bash scripts/mac-post-install.sh
+
+# 4. Run
+open "dist-app/mac-arm64/WeatherRadar Tracker.app"
 ```
