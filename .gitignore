@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist-renderer/
+dist-electron/
+dist-app/
+dist-portable/
+build/
+*.log
+.env
+.DS_Store
+Thumbs.db
