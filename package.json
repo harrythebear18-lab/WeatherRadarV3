@@ -44,7 +44,22 @@
       "hardenedRuntime": true,
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
-      "entitlementsInherit": "build/entitlements.mac.plist"
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "LSMinimumSystemVersion": "10.15.0",
+        "NSHighResolutionCapable": true,
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        }
+      },
+      "mergeASARs": true,
+      "extraResources": [
+        {
+          "from": "build/mac-post-install.sh",
+          "to": "mac-post-install.sh"
+        }
+      ]
     },
     "linux": {
       "target": [

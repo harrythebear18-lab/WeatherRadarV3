@@ -2,7 +2,7 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Allow unsigned executable memory (needed for Electron) -->
+    <!-- Allow unsigned executable memory (needed for Electron/V8) -->
     <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
     <true/>
 
@@ -10,24 +10,36 @@
     <key>com.apple.security.cs.allow-jit</key>
     <true/>
 
-    <!-- Allow loading unsigned libraries (Electron framework) -->
+    <!-- Allow loading unsigned libraries (Electron framework + native modules) -->
     <key>com.apple.security.cs.disable-library-validation</key>
-    <true/>
-
-    <!-- Network access for all the weather APIs -->
-    <key>com.apple.security.network.client</key>
-    <true/>
-
-    <!-- Network server for local WebSocket (Blitzortung) -->
-    <key>com.apple.security.network.server</key>
     <true/>
 
     <!-- Allow dyld environment variables (Electron debugging) -->
     <key>com.apple.security.cs.allow-dyld-environment-variables</key>
     <true/>
 
-    <!-- Disable sandbox (app needs system-level network access) -->
+    <!-- Network access for all weather/climate/grid/network APIs -->
+    <key>com.apple.security.network.client</key>
+    <true/>
+
+    <!-- Network server for local WebSocket (Blitzortung lightning) -->
+    <key>com.apple.security.network.server</key>
+    <true/>
+
+    <!-- Disable sandbox (app needs system-level network + process access) -->
     <key>com.apple.security.app-sandbox</key>
     <false/>
+
+    <!-- Allow reading/writing files in user's home (config, cache, logs) -->
+    <key>com.apple.security.files.user-selected.read-write</key>
+    <true/>
+
+    <!-- macOS Tahoe 26.3+ — allow debuggee (for DevTools in dev mode) -->
+    <key>com.apple.security.get-task-allow</key>
+    <true/>
+
+    <!-- Allow loading third-party frameworks (Electron Helper plugins) -->
+    <key>com.apple.security.cs.allow-unsigned-executable-memory</key>
+    <true/>
 </dict>
 </plist>

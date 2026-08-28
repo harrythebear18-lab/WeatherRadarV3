@@ -846,53 +846,129 @@ export class SpaceWeatherFetcher {
   }
 
   private static async fetchSolarFlares(): Promise<SolarFlare[]> {
+    const flares: SolarFlare[] = [];
+
+    // Method 1: Parse the SWPC alerts feed for X-ray event summaries (XM5S, XM5A, etc.)
+    // These contain actual flare classifications like "M6.9", "X1.2"
     try {
-      // GOES X-ray flux — last 6 hours, 1-minute cadence
+      const raw = await fetchUrl(
+        'https://services.swpc.noaa.gov/products/alerts.json',
+        15000
+      );
+      const data = JSON.parse(raw);
+      if (Array.isArray(data)) {
+        for (const entry of data as any[]) {
+          const msg: string = entry.message || '';
+          const product_id: string = entry.product_id || '';
+
+          // Look for X-ray flare summaries/alerts (SUMXM5, ALTXMF, etc.)
+          if (!product_id.startsWith('XM') && !product_id.startsWith('XF')) continue;
+
+          // Extract "Xray Class: M6.9" or "Xray Class: X1.2" from message
+          const classMatch = msg.match(/Xray Class:\s*([A-MX])(\d+\.?\d*)/i);
+          if (!classMatch) continue;
+          const cls = classMatch[1].toUpperCase();
+          if (cls !== 'M' && cls !== 'X') continue;
+          const intensity = parseFloat(classMatch[2]) || 0;
+
+          // Extract peak time from "Maximum Time: 2026 Aug 25 1002 UTC"
+          const timeMatch = msg.match(/Maximum Time:\s*(\d{4})\s+(\w{3})\s+(\d{1,2})\s+(\d{4})\s+UTC/i);
+          let peakTime = Date.now();
+          if (timeMatch) {
+            const dateStr = `${timeMatch[1]}-${timeMatch[2]}-${timeMatch[3]}T${timeMatch[4].slice(0,2)}:${timeMatch[4].slice(2)}:00Z`;
+            const parsed = Date.parse(dateStr);
+            if (!isNaN(parsed)) peakTime = parsed;
+          }
+
+          flares.push({
+            id: `flare_alert_${peakTime}_${cls}${intensity}`,
+            classType: cls,
+            peakTime,
+            intensity,
+          });
+        }
+      }
+    } catch { /* alerts feed optional */ }
+
+    // Method 2: Also scan the real-time X-ray flux for current M/X class flares
+    // The xrays endpoint has no "class" field — we classify from flux values
+    // X-class: flux >= 1e-4 W/m², M-class: flux >= 1e-5, C-class: >= 1e-6
+    try {
       const raw = await fetchUrl(
         'https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json',
         15000
       );
       const data = JSON.parse(raw);
-      if (!Array.isArray(data)) return [];
+      if (Array.isArray(data)) {
+        // Filter to the 0.1-0.8nm channel (long channel, used for classification)
+        const longChannel = (data as any[]).filter(e => e.energy === '0.1-0.8nm');
 
-      const flares: SolarFlare[] = [];
-      for (const entry of data as any[]) {
-        // Each entry: { time_tag, flux, observed_flux, electron_flux, electron_cont_flux, ratio, status, satellite, class }
-        // The "class" field contains the flare classification (e.g. "M5.2", "X1.3", "C3.1")
-        const cls = (entry.class || entry.flrClass) as string;
-        if (!cls || (cls[0] !== 'M' && cls[0] !== 'X')) continue;
-        const intensity = parseFloat(cls.slice(1)) || 0;
-        const peakTime = entry.time_tag ? new Date(entry.time_tag).getTime() : Date.now();
+        // Find peaks: entries where flux crosses M or X threshold
+        let inFlare = false;
+        let peakFlux = 0;
+        let peakTime = 0;
 
-        flares.push({
-          id: `flare_${peakTime}_${cls}`,
-          classType: cls[0],
-          peakTime,
-          intensity,
-        });
+        for (const entry of longChannel) {
+          const flux = entry.observed_flux ?? entry.flux ?? 0;
+          const time = entry.time_tag ? new Date(entry.time_tag).getTime() : Date.now();
+
+          if (flux >= 1e-5) {
+            // M-class or above
+            if (!inFlare) {
+              inFlare = true;
+              peakFlux = flux;
+              peakTime = time;
+            } else if (flux > peakFlux) {
+              peakFlux = flux;
+              peakTime = time;
+            }
+          } else if (inFlare) {
+            // Flare ended — record it
+            const cls = peakFlux >= 1e-4 ? 'X' : 'M';
+            const intensity = cls === 'X' ? peakFlux / 1e-4 : peakFlux / 1e-5;
+            flares.push({
+              id: `flare_xray_${peakTime}_${cls}${intensity.toFixed(1)}`,
+              classType: cls,
+              peakTime,
+              intensity,
+            });
+            inFlare = false;
+            peakFlux = 0;
+          }
+        }
+        // If still in a flare at end of data
+        if (inFlare && peakFlux >= 1e-5) {
+          const cls = peakFlux >= 1e-4 ? 'X' : 'M';
+          const intensity = cls === 'X' ? peakFlux / 1e-4 : peakFlux / 1e-5;
+          flares.push({
+            id: `flare_xray_${peakTime}_${cls}${intensity.toFixed(1)}`,
+            classType: cls,
+            peakTime,
+            intensity,
+          });
+        }
       }
+    } catch { /* xrays endpoint optional */ }
 
-      // Deduplicate by class+time (1-minute cadence means many entries per flare)
-      const seen = new Set<string>();
-      const deduped = flares.filter(f => {
-        const key = `${f.classType}${f.intensity.toFixed(1)}_${Math.floor(f.peakTime / 60000)}`;
-        if (seen.has(key)) return false;
-        seen.add(key);
-        return true;
-      });
+    // Deduplicate by class+intensity (rounded) + time (5-min bucket)
+    const seen = new Set<string>();
+    const deduped = flares.filter(f => {
+      const key = `${f.classType}${f.intensity.toFixed(0)}_${Math.floor(f.peakTime / 300000)}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
 
-      deduped.sort((a, b) => b.peakTime - a.peakTime);
-      return deduped.slice(0, 50);
-    } catch {
-      return [];
-    }
+    deduped.sort((a, b) => b.peakTime - a.peakTime);
+    return deduped.slice(0, 50);
   }
 
   private static async fetchGeomagneticStorms(): Promise<GeomagneticStorm[]> {
     try {
-      // NOAA SWPC geomagnetic storm alerts (JSON feed)
+      // Parse the SWPC alerts feed for geomagnetic K-index warnings/alerts
+      // Product IDs: K05W (Kp=5 warning), K04A (Kp=4 alert), A30F (G2 watch), etc.
       const raw = await fetchUrl(
-        'https://services.swpc.noaa.gov/products/alerts/geomagnetic_activity_alerts.json',
+        'https://services.swpc.noaa.gov/products/alerts.json',
         15000
       );
       const data = JSON.parse(raw);
@@ -900,23 +976,50 @@ export class SpaceWeatherFetcher {
 
       const storms: GeomagneticStorm[] = [];
       for (const entry of data as any[]) {
-        const startTime = entry.product_issue_time ? new Date(entry.product_issue_time).getTime() : Date.now();
-        const kpIndex = safeNum(entry.kp_index) ?? 0;
-        const scale = entry.g_scale || (kpIndex >= 9 ? 'G5' : kpIndex >= 8 ? 'G4' : kpIndex >= 7 ? 'G3' : kpIndex >= 6 ? 'G2' : kpIndex >= 5 ? 'G1' : 'None');
+        const product_id: string = entry.product_id || '';
+        const msg: string = entry.message || '';
+
+        // Look for geomagnetic K-index warnings (K05W, K06W, K07W, etc.) and watches (A30F, A40F)
+        const isKWarning = /^K0[5-9]W$/.test(product_id);
+        const isWatch = /^A[2-9]0F$/.test(product_id);
+        const isKAlert = /^K0[5-9]A$/.test(product_id);
+
+        if (!isKWarning && !isWatch && !isKAlert) continue;
+
+        // Extract K-index from "Geomagnetic K-index of N"
+        const kMatch = msg.match(/K-index of (\d)/i);
+        const kpIndex = kMatch ? parseInt(kMatch[1]) : 5;
+
+        // Extract G-scale from "Noaa Scale: G1 - Minor" or "Geomagnetic Storm Category G2"
+        const gMatch = msg.match(/G(\d)/i);
+        const gScale = gMatch ? parseInt(gMatch[1]) : (kpIndex >= 9 ? 5 : kpIndex >= 8 ? 4 : kpIndex >= 7 ? 3 : kpIndex >= 6 ? 2 : 1);
+        const scale = `G${gScale}`;
+
+        // Extract issue time
+        const timeMatch = msg.match(/Issue Time:\s*(\d{4})\s+(\w{3})\s+(\d{1,2})\s+(\d{4})\s+UTC/i);
+        let startTime = Date.now();
+        if (timeMatch) {
+          const dateStr = `${timeMatch[1]}-${timeMatch[2]}-${timeMatch[3]}T${timeMatch[4].slice(0,2)}:${timeMatch[4].slice(2)}:00Z`;
+          const parsed = Date.parse(dateStr);
+          if (!isNaN(parsed)) startTime = parsed;
+        }
+
+        // Extract a short description
+        const descMatch = msg.match(/WARNING:\s*(.+?)(?:\n|$)/) || msg.match(/WATCH:\s*(.+?)(?:\n|$)/) || msg.match(/ALERT:\s*(.+?)(?:\n|$)/);
+        const description = descMatch ? descMatch[1].trim().slice(0, 200) : `${scale} geomagnetic storm`;
 
         storms.push({
-          id: `geo_${startTime}_${kpIndex}`,
+          id: `geo_${startTime}_${kpIndex}_${gScale}`,
           startTime,
           kpIndex,
           scale,
-          description: entry.message_body?.slice(0, 200) || `${scale} geomagnetic storm`,
+          description,
         });
       }
 
       storms.sort((a, b) => b.startTime - a.startTime);
       return storms.slice(0, 20);
     } catch {
-      // Fallback: derive storms from Kp index if alerts feed unavailable
       return [];
     }
   }
@@ -926,7 +1029,7 @@ export class SpaceWeatherFetcher {
     let speed: number | undefined;
     let density: number | undefined;
 
-    // Get current Kp from planetary K-index (returns array of objects)
+    // Get current Kp from planetary K-index (returns array of objects with Kp field)
     try {
       const kpRaw = await fetchUrl(
         'https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json',
@@ -940,20 +1043,21 @@ export class SpaceWeatherFetcher {
       }
     } catch { /* Kp endpoint optional */ }
 
-    // Get solar wind plasma data (speed, density)
+    // Get solar wind plasma data from the new geospace propagated solar wind endpoint
+    // Format: [[time_tag, speed, density, temperature, bx, by, bz, bt, vx, vy, vz, propagated_time_tag], ...]
     try {
-      const plasmaRaw = await fetchUrl(
-        'https://services.swpc.noaa.gov/products/solar-wind/plasma-1-day.json',
+      const swRaw = await fetchUrl(
+        'https://services.swpc.noaa.gov/products/geospace/propagated-solar-wind-1-hour.json',
         15000
       );
-      const plasmaData = JSON.parse(plasmaRaw);
-      if (Array.isArray(plasmaData) && plasmaData.length >= 2) {
-        // Format: [time_tag, density, speed, temperature]
-        const lastPlasma = plasmaData[plasmaData.length - 1] as any[];
-        density = safeNum(lastPlasma?.[1]);
-        speed = safeNum(lastPlasma?.[2]);
+      const swData = JSON.parse(swRaw);
+      if (Array.isArray(swData) && swData.length >= 2) {
+        const lastEntry = swData[swData.length - 1] as any[];
+        // [time_tag, speed, density, temperature, ...]
+        speed = safeNum(lastEntry?.[1]);
+        density = safeNum(lastEntry?.[2]);
       }
-    } catch { /* plasma endpoint optional */ }
+    } catch { /* solar wind endpoint optional */ }
 
     if (kpIndex === undefined && speed === undefined && density === undefined) return null;
 
@@ -982,30 +1086,32 @@ export class WildfireFetcher {
     this.lastFetch = now;
 
     try {
-      // NASA FIRMS API — use DEMO_KEY with a smaller bounding box to avoid 400 errors
-      // Fetch North America + South America region (most active fire area)
-      // The API limits area size; we fetch multiple regions and merge
-      const regions = [
-        { name: 'Americas', box: '-170,-60,-30,75' },
-        { name: 'Europe/Africa', box: '-30,-40,60,75' },
-        { name: 'Asia/Pacific', box: '60,-50,180,75' },
-      ];
+      // NASA FIRMS API — requires a free MAP_KEY (register at firms.modaps.eosdis.nasa.gov/api/map_key)
+      // The MAP_KEY can be set via the FIRMS_MAP_KEY environment variable
+      // Falls back to DEMO_KEY which may be rate-limited or rejected
+      const mapKey = process.env.FIRMS_MAP_KEY || 'DEMO_KEY';
+
+      // FIRMS API format: /api/area/csv/{MAP_KEY}/{SOURCE}/{AREA}/{DAY_RANGE}
+      // Valid sources: VIIRS_SNPP_NRT, VIIRS_NOAA20_NRT, VIIRS_NOAA21_NRT, MODIS_NRT
+      // Use "world" for global coverage
+      const sources = ['VIIRS_SNPP_NRT', 'MODIS_NRT'];
 
       const fires: Wildfire[] = [];
-      for (const region of regions) {
+      for (const source of sources) {
         try {
           const raw = await fetchUrl(
-            `https://firms.modaps.eosdis.nasa.gov/api/area/csv/DEMO_KEY/${region.box}/1/VIIRS`,
-            25000
+            `https://firms.modaps.eosdis.nasa.gov/api/area/csv/${mapKey}/${source}/world/1`,
+            30000
           );
-          if (raw.startsWith('<') || raw.startsWith('{')) continue; // Error response
+          // Error responses start with < (HTML) or { (JSON error)
+          if (raw.startsWith('<') || raw.startsWith('{')) continue;
 
           const lines = raw.trim().split('\n');
           if (lines.length < 2) continue;
 
           const headers = lines[0].split(',').map(h => h.trim());
           this.parseFireCsv(lines, headers, fires);
-        } catch { /* skip region on error */ }
+        } catch { /* skip source on error */ }
       }
 
       // Filter to high-confidence detections and sort by brightness

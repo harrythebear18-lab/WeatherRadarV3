@@ -236,6 +236,45 @@ weather-radar/
 └── package.json
 ```
 
+## macOS Installation (Gatekeeper Bypass)
+
+macOS Tahoe 26.3+ has stricter Gatekeeper policies that flag unsigned Electron apps as "damaged" or malware. This app uses **ad-hoc signing** (no Apple Developer ID required) with proper entitlements. Here's how to install it:
+
+### Method 1: One-liner (recommended)
+After mounting the DMG, drag WeatherRadar to Applications, then run in Terminal:
+```bash
+xattr -cr /Applications/WeatherRadar.app
+```
+This clears the quarantine attribute that triggers Gatekeeper. The app will then open normally.
+
+### Method 2: Right-click open
+1. Drag WeatherRadar to Applications
+2. Right-click (or Control-click) the app icon
+3. Select "Open" from the context menu
+4. Click "Open" in the security dialog
+5. The app will be trusted permanently after this
+
+### Method 3: System Settings
+1. Try to open the app (it will show a security warning)
+2. Go to System Settings > Privacy & Security
+3. Scroll down to the "Security" section
+4. Click "Open Anyway" next to the WeatherRadar warning
+
+### Why this happens
+Electron apps load unsigned native libraries (V8, Chromium frameworks) which macOS Gatekeeper flags. The app includes:
+- **`entitlements.mac.plist`** — Proper entitlements for JIT, unsigned memory, library validation bypass, network access
+- **`Info.plist`** — App Transport Security exceptions for HTTP weather APIs (NOAA, NASA, etc.)
+- **`mac-post-install.sh`** — Post-install script that clears quarantine and re-signs ad-hoc
+
+The app is **not malware** — it's an open-source weather monitoring tool. The Gatekeeper warning is a false positive caused by the lack of a paid Apple Developer ID ($99/year). All source code is available for inspection.
+
+### Building for macOS from source
+```bash
+npm run build
+npm run dist:mac
+```
+This produces a DMG in `dist/` with ad-hoc signing and proper entitlements. Users still need to run `xattr -cr` after installing.
+
 ## License
 
 This project is for research and educational purposes. Data sources are used under their respective terms of service.
