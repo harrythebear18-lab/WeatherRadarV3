@@ -130,6 +130,78 @@ body {
   filter: drop-shadow(0 0 8px currentColor) drop-shadow(0 0 16px currentColor);
 }
 
+/* Pictographic map marker glow */
+.grid-marker-glow {
+  filter: drop-shadow(0 0 3px rgba(0, 255, 204, 0.5));
+  transition: filter 0.2s;
+}
+
+.grid-marker-glow:hover {
+  filter: drop-shadow(0 0 6px rgba(0, 255, 204, 0.8));
+}
+
+.grid-marker-glow-strong {
+  filter: drop-shadow(0 0 6px currentColor) drop-shadow(0 0 12px currentColor);
+  z-index: 1000 !important;
+}
+
+.pictographic-marker {
+  background: transparent;
+  border: none;
+}
+
+/* Grid interconnect line styles */
+.grid-interconnect-ac {
+  stroke-dasharray: none;
+}
+
+.grid-interconnect-dc {
+  stroke-dasharray: 8, 4;
+}
+
+.grid-interconnect-fiber {
+  stroke-dasharray: 2, 3;
+}
+
+@keyframes grid-flow {
+  to {
+    stroke-dashoffset: -20;
+  }
+}
+
+.grid-interconnect-flow {
+  animation: grid-flow 1.5s linear infinite;
+}
+
+/* Lightning bolt — fresh strikes flash */
+@keyframes lightning-flash {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.3; }
+}
+
+.lightning-bolt-fresh {
+  animation: lightning-flash 0.4s ease-in-out infinite;
+}
+
+/* Network connection arcs */
+.network-arc {
+  stroke-dasharray: 4 4;
+  animation: network-flow 2s linear infinite;
+}
+
+@keyframes network-flow {
+  to { stroke-dashoffset: -8; }
+}
+
+.network-user-marker {
+  animation: network-pulse 2s ease-in-out infinite;
+}
+
+@keyframes network-pulse {
+  0%, 100% { opacity: 0.8; }
+  50% { opacity: 0.3; }
+}
+
 /* Status indicator pulse */
 @keyframes status-pulse {
   0%, 100% {

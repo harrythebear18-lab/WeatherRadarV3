@@ -1,238 +1,241 @@
-# WeatherRadar Tracker
+# WeatherRadar V3 — Unified Global Monitoring Platform
 
-A real-time global weather and climate monitoring desktop application built with Electron, React, and Leaflet. Aggregates data from NDBC buoys, Argo floats, METAR stations, NHC storm tracks, Blitzortung lightning, RainViewer radar, and Windy webcams into a unified predictive analytics platform.
+A real-time, multi-domain situational awareness desktop application built with Electron, React, TypeScript, and Leaflet. WeatherRadar V3 aggregates data from **7 monitoring domains** with **4 cross-domain influence paths** into a single "god's eye view" map interface.
 
-## Features
+## Architecture
 
-### Real-Time Data Sources
-- **NDBC Buoys** — 730+ ocean weather stations (water temp, wave height, wind, pressure)
+```
+┌─────────────────────────────────────────────────────────────────┐
+│                    Electron Main Process                         │
+│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐        │
+│  │ Climate  │  │   Grid   │  │ Network  │  │ Aircraft │        │
+│  │ Monitor  │  │ Monitor  │  │ Monitor  │  │ Fetcher  │        │
+│  └────┬─────┘  └────┬─────┘  └────┬─────┘  └────┬─────┘        │
+│       │              │              │              │              │
+│       │    ┌─────────┴──────────┐   │              │              │
+│       │    │ Cross-Domain Hub   │   │              │              │
+│       │    │ Weather→Grid       │   │              │              │
+│       │    │ Seismic→Grid       │   │              │              │
+│       │    │ SpaceWx→Grid       │   │              │              │
+│       │    │ Weather→Aircraft   │   │              │              │
+│       │    └────────────────────┘   │              │              │
+│       │              │              │              │              │
+│  ┌────┴──────────────┴──────────────┴──────────────┴─────┐       │
+│  │              IPC Bridge (preload.ts)                   │       │
+│  └───────────────────────┬───────────────────────────────┘       │
+└──────────────────────────┼──────────────────────────────────────┘
+                           │
+┌──────────────────────────┴──────────────────────────────────────┐
+│                    React Renderer (Vite)                         │
+│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐        │
+│  │  Weather │  │   Grid   │  │  Network │  │ Aircraft │        │
+│  │   Map    │  │  Panels  │  │  Panels  │  │  Layer   │        │
+│  └──────────┘  └──────────┘  └──────────┘  └──────────┘        │
+│  ┌──────────┐  ┌──────────┐  ┌──────────┐  ┌──────────┐        │
+│  │ Seismic  │  │ Wildfire │  │ Space Wx │  │ Predict  │        │
+│  │  Layer   │  │  Layer   │  │  Layer   │  │  Engine  │        │
+│  └──────────┘  └──────────┘  └──────────┘  └──────────┘        │
+└─────────────────────────────────────────────────────────────────┘
+```
+
+## Monitoring Domains
+
+### 1. Weather & Climate (Original)
+- **NDBC Buoys** — 700+ ocean weather stations (water temp, wave height, wind, pressure)
 - **Argo Floats** — 4,000+ ocean profiling floats (temperature, salinity, depth profiles)
 - **METAR Stations** — 250+ global land weather stations
-- **NHC + NWS** — Active tropical cyclone tracks and storm cells
+- **NHC + NWS** — Active tropical cyclone tracks and severe weather alerts
 - **Blitzortung** — Live lightning detection via WebSocket
 - **RainViewer** — Animated radar and satellite imagery
-- **Windy Webcams** — Live webcam streams worldwide (API v3, IPC-proxied)
+- **Windy Webcams** — Live webcam streams worldwide
+- **AIS Vessels** — 10,000+ real-time vessel positions from Axiom Overwatch
+- **CO2 Moorings** — 16 ocean carbon monitoring stations
 
-### Unified Global Prediction Network
+### 2. Power Grid (Grid Monitor)
+- Power plants, substations, transformers, data centers, AI centers
+- Renewable farms (solar/wind), battery storage facilities
+- Grid interconnect visualization with power flow
+- 4-layer verification system (asset/dataFlow/results/heuristic)
+- Energy mix analysis, carbon impact, compute spotlight
+
+### 3. Network (Network Monitor)
+- Active TCP/UDP connection monitoring with GeoIP lookups
+- Network connection arcs on the map (toggle "Net Connections")
+- VPN detection and verification
+- Network health, outage history, fault detection
+- Speed test, DNS test, bandwidth/traffic monitoring
+- Quality monitoring with traceroute
+
+### 4. Aircraft (ADS-B via OpenSky Network)
+- 12,000+ real-time aircraft state vectors
+- Color-coded by altitude (blue >30k ft, cyan 15-30k, yellow 5-15k, orange <5k, green ground)
+- Hybrid rendering: canvas dots when zoomed out, SVG plane icons rotated to heading when zoomed in
+- On-demand aircraft metadata (manufacturer, model, registration, operator) — cached in backend
+- On-demand flight tracks (trajectory polylines)
+- Altitude filtering UI (filter by altitude bands)
+- Airspace density heatmap (congestion visualization)
+- Viewport-aware bounding box API queries (reduces payload + API credits)
+
+### 5. Seismic (USGS Earthquake API)
+- Real-time earthquakes M≥2.5 from past 24 hours
+- Color-coded by magnitude with dashed rings for M≥5
+- Tsunami warning flags
+- USGS detail page links
+- Modified Mercalli Intensity (MMI) and alert levels
+
+### 6. Space Weather (NOAA SWPC)
+- Planetary K-index (Kp) — geomagnetic activity
+- Solar flares (M/X class) from GOES X-ray flux
+- Geomagnetic storm alerts (G1-G5 scale)
+- Solar wind speed and density (ACE/DSCOVR)
+
+### 7. Wildfire (NASA FIRMS)
+- Active fire detections from VIIRS satellite
+- Color-coded by brightness temperature
+- Fire Radiative Power (FRP) in megawatts
+- Confidence levels and day/night acquisition
+- Flame icons when zoomed in, dots when zoomed out
+
+## Cross-Domain Influence
+
+The platform's unique capability — correlating events across domains to generate predictive alerts:
+
+| Source | Target | Trigger | Alert |
+|--------|--------|---------|-------|
+| Weather | Grid | Storm/lightning near assets | Generation disruption, infrastructure damage, power outage risk |
+| Weather | Aircraft | Storm/lightning near flight path | Turbulence, convective risk, icing warnings |
+| Seismic | Grid | Earthquake near infrastructure | Transformer damage, turbine damage, tsunami risk, cooling failure |
+| Space Wx | Grid | Geomagnetic storm (Kp≥5) | GIC-induced transformer damage, voltage instability, GPS timing errors |
+| Space Wx | Grid | Solar flare (M/X class) | HF radio blackout, GPS degradation for data centers |
+
+## Unified Global Prediction Network
+
 Seven interconnected models running on a 4-minute cycle:
 
-1. **Ocean-Atmosphere Coupling** — Computes regional SST anomalies, detects teleconnection patterns (ENSO/El Niño, PDO, NAO), and correlates ocean conditions to land weather with lag analysis
-2. **Radar Nowcast** — Extrapolates precipitation movement using motion vector analysis from RainViewer nowcast frames (30-60 min horizon)
-3. **Storm Track Prediction** — Predicts tropical cyclone tracks up to 120h ahead using inertial persistence blended with environmental steering flow and ocean heat content
-4. **Climate Anomaly Detection** — Per-station z-score analysis against rolling baselines with linear trend extrapolation (24h ahead)
-5. **Sensor Failure Prediction** — Predicts station failure probability from status history and data quality metrics
-6. **Severe Weather Alerting** — Fuses lightning density, pressure gradients, wind data, storm cells, and SST anomalies into spatial alerts (thunderstorm, hurricane, flood, heatwave, cold spell, high wind)
-7. **Precipitation Forecasting** — Atmospheric moisture flux + pressure tendencies + SST anomalies + radar nowcast fusion (1h, 3h, 6h ahead)
+1. **Ocean-Atmosphere Coupling** — Regional SST anomalies, teleconnection patterns (ENSO, PDO, NAO)
+2. **Radar Nowcast** — Precipitation movement extrapolation (30-60 min)
+3. **Storm Track Prediction** — Tropical cyclone tracks up to 120h ahead
+4. **Climate Anomaly Detection** — Per-station z-score analysis with trend extrapolation
+5. **Sensor Failure Prediction** — Station failure probability from data quality metrics
+6. **Severe Weather Alerting** — Fuses lightning, pressure, wind, storm, SST data into spatial alerts
+7. **Precipitation Forecasting** — Moisture flux + pressure + SST + radar fusion (1h, 3h, 6h)
 
-### Map Visualization
+## Map Visualization
+
 - Animated radar/satellite overlays with time controls
 - Storm track prediction cones with confidence intervals
-- SST anomaly heatmap (warm/cool ocean regions)
-- Severe weather alert zones with severity color coding
-- Precipitation forecast cells with probability shading
-- Lightning strike markers (real-time)
-- Climate station markers (buoys, Argo floats, weather stations, CO2 stations)
-- Regional temperature labels for ocean basins and continents
-- Weather grid layers (temperature, wind, pressure, humidity, visibility, dew point)
-
-### Additional Features
-- Climate integrity monitoring with cross-verification
-- Live webcam panel with API key management
-- Data flow health tracking
-- Vessel tracking (AIS)
+- SST anomaly heatmap
 - Bathymetry grid overlay
-- Multiple map styles (dark, satellite, streets, topo)
+- Pictographic SVG markers for all asset types (buoys, ships, planes, power plants, etc.)
+- Hybrid rendering (canvas dots when zoomed out, SVG icons when zoomed in) for performance
+- Network connection arcs with GeoIP routing
+- Aircraft flight tracks (on-demand polylines)
+- Earthquake markers with magnitude-scaled circles
+- Wildfire flame icons with brightness color-coding
+- Airspace density heatmap
+- Finer zoom steps (0.25 snap, 0.5 delta) for smooth navigation
+- Viewport-aware backend culling (only sends visible data over IPC)
+
+## Right Panel — 16 Tabs (2 rows of 8)
+
+**Row 1 (Weather/Climate):** Weather, Stations, Cams, Verify, Ocean, Integ, Predict, Grid
+**Row 2 (Grid/Network):** Grid Ver, Energy, Net, Health, VPN, Speed, DNS, Traffic
+
+## Performance Optimizations
+
+- **Viewport culling**: Backend filters vessels/aircraft to current map bounds before IPC transfer
+- **Bounding box API**: OpenSky queries use viewport bounds to reduce fetch payload
+- **Hybrid rendering**: Canvas markers for 10k+ items when zoomed out, SVG icons when zoomed in
+- **Metadata caching**: Aircraft metadata cached permanently per session in backend
+- **Rate limiting**: OpenSky 15s minimum interval, FIRMS 60s minimum interval
+- **Debounced viewport reporting**: 500ms debounce on map pan/zoom before sending bounds to backend
 
 ## Tech Stack
 
-| Layer | Technology |
-|-------|-----------|
-| Desktop Shell | Electron 31 |
-| UI Framework | React 18 |
-| Build Tool | Vite 5 |
-| Map Rendering | Leaflet 1.9 |
-| Styling | TailwindCSS 3.4 |
-| Icons | Lucide React |
-| Language | TypeScript 5.5 |
-| WebSocket | ws (Blitzortung lightning) |
-| Packaging | electron-builder |
+- **Electron** — Desktop app framework, main process runs all monitors
+- **React + TypeScript** — Renderer UI with Vite hot reload
+- **Leaflet** — Interactive map with custom SVG markers
+- **Tailwind CSS** — Cyber-themed dark UI
+- **Node.js** — Backend data fetching, WebSocket connections, IPC
+
+## Data Source APIs
+
+| Source | API | Auth | Rate Limit |
+|--------|-----|------|------------|
+| NDBC Buoys | NOAA ERDDAP | None | None |
+| Argo Floats | NOAA AOML ERDDAP | None | None |
+| METAR | AviationWeather.gov | None | None |
+| NHC Storms | NHC RSS | None | None |
+| NWS Alerts | api.weather.gov | None | None |
+| Lightning | Blitzortung WebSocket | None | None |
+| Radar/Satellite | RainViewer | None | None |
+| Webcams | Windy API v3 | API Key | Fair use |
+| Vessels | Axiom Overwatch | None | None |
+| Aircraft | OpenSky Network REST | Optional | 400/day anon, 4000/day registered |
+| Earthquakes | USGS GeoJSON | None | None |
+| Space Weather | NOAA SWPC | None | None |
+| Wildfires | NASA FIRMS | MAP_KEY | Fair use |
 
 ## Getting Started
 
-### Prerequisites
-
-- **Node.js 18+** — [Download](https://nodejs.org)
-- **Git** — [Download](https://git-scm.com)
-
-### Installation
-
 ```bash
-git clone https://github.com/harrythebear18-lab/WeatherRadar.git
-cd WeatherRadar
+# Install dependencies
 npm install
-```
 
-### Development
-
-```bash
+# Run in development mode
 npm run dev
-```
 
-This starts the Vite dev server on port 5173 and launches the Electron app.
-
-### Production Build
-
-```bash
+# Build for production
 npm run build
-npm start
+
+# Build Electron app
+npm run build:electron
 ```
-
-## Building Distributables
-
-### Windows
-```bash
-npm run dist:win
-```
-Output: `dist-app/WeatherRadar Tracker Setup 1.0.0.exe`
-
-### macOS
-```bash
-npm run dist:mac
-```
-Output: `dist-app/WeatherRadar Tracker-1.0.0.dmg`
-
-See [docs/mac-build.md](docs/mac-build.md) for detailed macOS build instructions.
-
-### Linux
-```bash
-npm run dist:linux
-```
-Output: `dist-app/WeatherRadar Tracker-1.0.0.AppImage`
-
-## Portable / USB Deployment
-
-Stage a self-contained portable build:
-
-```bash
-npm run stage
-```
-
-Copies the built app + all dependencies to `dist-portable/`. Copy this folder to a USB drive and run `launch.bat` (Windows) or `./launch.sh` (macOS/Linux).
-
-See [.windsurf/workflows/usb-deploy.md](.windsurf/workflows/usb-deploy.md) for the full workflow.
 
 ## Project Structure
 
 ```
 weather-radar/
-├── electron/                    # Electron main process
-│   ├── main.ts                  # App window creation, IPC handlers
-│   ├── preload.ts               # Context bridge to renderer
-│   ├── climateMonitor.ts        # Data aggregation orchestrator
-│   ├── weatherFetcher.ts        # NDBC, Argo, METAR, NHC, lightning fetchers
-│   ├── predictionEngine.ts      # 7-model prediction orchestrator
-│   ├── oceanAtmosphereCoupler.ts # SST anomaly + teleconnection model
-│   ├── severeWeatherPredictor.ts # Severe weather + precipitation forecasting
-│   ├── stormTrackPredictor.ts   # Tropical cyclone track prediction
-│   ├── radarNowcastPredictor.ts # Short-term precipitation nowcasting
-│   ├── climateAnomalyPredictor.ts # Statistical anomaly detection
-│   ├── sensorFailurePredictor.ts # Station health prediction
-│   ├── climateTypes.ts          # Climate data type definitions
-│   ├── predictionTypes.ts       # Prediction model type definitions
-│   ├── regionClassification.ts  # Ocean basin / continent classification
-│   └── tsconfig.json
-├── src/                         # React renderer
+├── electron/                    # Main process (backend)
+│   ├── climateMonitor.ts        # Weather/climate data orchestration
+│   ├── climateTypes.ts          # Shared types (stations, storms, aircraft, etc.)
+│   ├── weatherFetcher.ts        # All weather/aircraft/seismic/spacewx/wildfire fetchers
+│   ├── predictionEngine.ts      # 7-model prediction network
+│   ├── main.ts                  # Electron main entry, IPC handlers
+│   ├── preload.ts               # IPC bridge to renderer
+│   ├── grid/                    # Grid monitor + cross-domain influence
+│   │   ├── gridMonitor.ts
+│   │   ├── gridTypes.ts
+│   │   ├── weatherGridInfluence.ts    # Weather → Grid alerts
+│   │   ├── seismicGridInfluence.ts    # Seismic → Grid alerts
+│   │   ├── spaceWeatherGridInfluence.ts # Space Wx → Grid alerts
+│   │   └── weatherAircraftInfluence.ts  # Weather → Aircraft alerts
+│   └── network/                 # Network monitor
+│       ├── networkMonitor.ts
+│       ├── networkTypes.ts
+│       ├── bandwidthMonitor.ts
+│       ├── dnsTest.ts
+│       ├── faultDetector.ts
+│       ├── geoip.ts
+│       ├── qualityMonitor.ts
+│       ├── speedTest.ts
+│       └── vpnDetector.ts
+├── src/                         # Renderer (React frontend)
+│   ├── App.tsx                  # Main app, tab management, layout
 │   ├── components/
-│   │   ├── WeatherMap.tsx       # Main Leaflet map with all overlays
-│   │   ├── PredictionPanel.tsx  # Prediction model results display
-│   │   ├── WebcamPanel.tsx      # Windy webcam integration
-│   │   ├── LayerPanel.tsx       # Map layer toggles
-│   │   ├── AlertPanel.tsx       # Weather alerts display
-│   │   ├── TimeControl.tsx      # Radar/satellite animation controls
-│   │   ├── ClimateIntegrityPanel.tsx
-│   │   └── ...
+│   │   ├── WeatherMap.tsx       # Leaflet map with all layers
+│   │   ├── LayerPanel.tsx       # Layer toggles + altitude filter
+│   │   ├── mapIcons.ts          # SVG icon builders for map markers
+│   │   ├── grid/                # Grid UI panels
+│   │   └── network/             # Network UI panels
 │   ├── hooks/
-│   │   └── useWeatherData.ts    # Main data management hook
-│   ├── api/
-│   │   ├── webcams.ts           # Windy API integration
-│   │   ├── rainviewer.ts        # RainViewer radar API
-│   │   ├── lightning.ts         # Blitzortung lightning API
-│   │   └── weatherTiles.ts      # Weather grid tile fetching
-│   ├── types/
-│   │   ├── prediction.ts        # Renderer-side prediction types
-│   │   └── index.ts             # Shared app types
-│   └── App.tsx                  # Root component
-├── scripts/
-│   └── stage-portable.cjs       # Portable build staging script
-├── docs/
-│   └── mac-build.md             # macOS build guide
-├── package.json
-├── vite.config.ts
-├── tailwind.config.js
-└── tsconfig.json
+│   │   ├── useWeatherData.ts    # Weather/aircraft/seismic/spacewx/wildfire data
+│   │   ├── useGridData.ts       # Grid data
+│   │   └── useNetworkData.ts    # Network data
+│   └── types.ts                 # Renderer-side types
+└── package.json
 ```
-
-## Configuration
-
-### Windy Webcam API Key
-
-The app uses the Windy Webcams API v3 for live webcam streams. On first launch, enter your API key in the webcam panel (key icon). Get a free key at [windy.com/webcams](https://www.windy.com/webcams).
-
-The key is stored in localStorage and proxied through Electron's main process to bypass CORS restrictions.
-
-### Data Refresh Intervals
-
-| Source | Interval |
-|--------|----------|
-| NDBC buoys | 10 min |
-| Argo floats | 60 min |
-| METAR stations | 5 min |
-| NHC storms | 10 min |
-| Lightning | Real-time (WebSocket) |
-| Radar (RainViewer) | 5 min |
-| Predictions | 4 min |
-
-## Architecture
-
-### Data Flow
-
-```
-External APIs → WeatherFetcher → ClimateMonitor → PredictionEngine
-                                                      ↓
-                                                 PredictionUpdate
-                                                      ↓
-                                              useWeatherData hook
-                                                      ↓
-                                         WeatherMap + PredictionPanel
-```
-
-### Prediction Pipeline
-
-The prediction engine runs models in dependency order — earlier model outputs feed into later models:
-
-```
-1. Ocean-Atmosphere Coupling (SST anomalies, ENSO/PDO/NAO)
-       ↓ feeds into
-2. Severe Weather Alerting (uses coupling for ENSO influence)
-3. Precipitation Forecast (uses coupling + radar nowcast)
-4. Storm Track Prediction (uses SST for intensity)
-5. Radar Nowcast (independent)
-6. Climate Anomaly Detection (independent)
-7. Sensor Failure Prediction (independent)
-```
-
-This cross-pollination ensures the system models the real-world interconnectedness of global climate — ocean temperatures influence land weather, ENSO patterns modulate storm activity, and atmospheric conditions drive precipitation.
 
 ## License
 
-This project is for personal/educational use.
-
-## Credits
-
-- [NDBC](https://www.ndbc.noaa.gov/) — Ocean buoy data
-- [Argo](https://argo.ucsd.edu/) — Ocean profiling float data
-- [NOAA NHC](https://www.nhc.noaa.gov/) — Tropical cyclone tracks
-- [RainViewer](https://rainviewer.com/) — Radar and satellite tiles
-- [Blitzortung](https://www.blitzortung.org/) — Lightning detection
-- [Windy](https://www.windy.com/) — Webcam API
-- [METAR](https://aviationweather.gov/) — Aviation weather stations
+This project is for research and educational purposes. Data sources are used under their respective terms of service.

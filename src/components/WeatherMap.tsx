@@ -5,6 +5,8 @@ import { buildRadarTileUrl, buildSatelliteTileUrl, formatFrameTime } from '../ap
 import { LightningStrike } from '../api/lightning';
 import { WEATHER_GRID_LAYERS, WeatherGridLayer, fetchWeatherGrid, colorFromScale, GridPoint } from '../api/weatherTiles';
 import { PredictionUpdate, StormTrackPrediction, SevereWeatherAlert, PrecipitationForecastCell, SSTRegionAnomaly } from '../types/prediction';
+import { GridAsset, AssetMeasurement, Interconnect, AssetHealth, GridIntegrityStatus, AssetType, ASSET_TYPE_COLORS, GRID_STATUS_COLORS, ASSET_TYPE_LABELS } from '../types/grid';
+import { buildGridAssetIcon, buildClimateStationIcon, buildVesselIcon, buildLightningIcon } from './mapIcons';
 
 interface WeatherMapProps {
   radarData: RadarData | null;
@@ -15,12 +17,27 @@ interface WeatherMapProps {
   climateStations: any[];
   climateMeasurements: any[];
   climateVessels: any[];
+  aircraft?: any[];
+  earthquakes?: any[];
+  wildfires?: any[];
+  spaceWeather?: any;
+  aircraftAltitudeFilter?: { min: number; max: number };
   climateStats: ClimateStats | null;
   selectedLocation: SearchResult | null;
   timeControl: TimeControlState;
   mapStyle: MapStyle;
   predictionUpdate: PredictionUpdate | null;
   onMapClick: (lat: number, lon: number) => void;
+  // Power grid layer
+  gridAssets?: GridAsset[];
+  gridMeasurements?: Map<string, AssetMeasurement>;
+  gridInterconnects?: Interconnect[];
+  gridAssetHealth?: Map<string, AssetHealth>;
+  selectedGridAsset?: GridAsset | null;
+  onSelectGridAsset?: (asset: GridAsset | null) => void;
+  // Network monitoring layer
+  netConnections?: any[];
+  netUserLocation?: { lat: number; lon: number } | null;
 }
 
 const TILE_URLS: Record<MapStyle, { url: string; attribution: string; maxZoom: number }> = {
@@ -54,6 +71,22 @@ const OVERLAY_URLS = {
   pressure: null as string | null,
 };
 
+// Helper: check if a grid asset type's layer is visible
+function isAssetTypeVisible(type: AssetType, layers: LayerState): boolean {
+  switch (type) {
+    case 'power_plant':       return layers.powerPlants;
+    case 'substation':        return layers.substations;
+    case 'transformer':       return layers.substations; // transformers share substation layer
+    case 'data_center':       return layers.dataCenters;
+    case 'ai_center':         return layers.aiCenters;
+    case 'renewable_farm':    return layers.renewableFarms;
+    case 'battery_storage':   return layers.batteryStorage;
+    case 'edge_node':         return layers.dataCenters; // edge nodes share data center layer
+    case 'transmission_line': return layers.gridInterconnects;
+    default:                  return false;
+  }
+}
+
 export default function WeatherMap({
   radarData,
   layers,
@@ -63,12 +96,24 @@ export default function WeatherMap({
   climateStations,
   climateMeasurements,
   climateVessels,
+  aircraft,
+  earthquakes,
+  wildfires,
+  aircraftAltitudeFilter,
   climateStats,
   selectedLocation,
   timeControl,
   mapStyle,
   predictionUpdate,
   onMapClick,
+  gridAssets,
+  gridMeasurements,
+  gridInterconnects,
+  gridAssetHealth,
+  selectedGridAsset,
+  onSelectGridAsset,
+  netConnections,
+  netUserLocation,
 }: WeatherMapProps) {
   const mapRef = useRef<L.Map | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
@@ -84,6 +129,12 @@ export default function WeatherMap({
   const gridLayerRef = useRef<L.LayerGroup | null>(null);
   const regionLayerRef = useRef<L.LayerGroup | null>(null);
   const predictionLayerRef = useRef<L.LayerGroup | null>(null);
+  const powerGridLayerRef = useRef<L.LayerGroup | null>(null);
+  const networkLayerRef = useRef<L.LayerGroup | null>(null);
+  const aircraftLayerRef = useRef<L.LayerGroup | null>(null);
+  const seismicLayerRef = useRef<L.LayerGroup | null>(null);
+  const wildfireLayerRef = useRef<L.LayerGroup | null>(null);
+  const gridInterconnectLayerRef = useRef<L.LayerGroup | null>(null);
   const cloudOverlayRef = useRef<L.ImageOverlay | null>(null);
   const gridDataRef = useRef<Record<string, GridPoint[]>>({});
   const activeGridLayerRef = useRef<keyof LayerState | null>(null);
@@ -92,6 +143,7 @@ export default function WeatherMap({
   const lastFetchBoundsRef = useRef<string>('');
   const fetchGridDataRef = useRef<() => void>(() => {});
   const drawGridOverlayRef = useRef<() => void>(() => {});
+  const [mapZoom, setMapZoom] = useState(3);
 
   // Initialize map
   useEffect(() => {
@@ -103,6 +155,9 @@ export default function WeatherMap({
       minZoom: 2,
       maxZoom: 18,
       zoomControl: true,
+      zoomSnap: 0.25,
+      zoomDelta: 0.5,
+      wheelPxPerZoomLevel: 80,
       attributionControl: true,
       worldCopyJump: true,
       renderer: canvasRenderer,
@@ -117,14 +172,95 @@ export default function WeatherMap({
     gridLayerRef.current = L.layerGroup().addTo(map);
     regionLayerRef.current = L.layerGroup().addTo(map);
     predictionLayerRef.current = L.layerGroup().addTo(map);
+    gridInterconnectLayerRef.current = L.layerGroup().addTo(map);
+    powerGridLayerRef.current = L.layerGroup().addTo(map);
+    networkLayerRef.current = L.layerGroup().addTo(map);
+    aircraftLayerRef.current = L.layerGroup().addTo(map);
+    seismicLayerRef.current = L.layerGroup().addTo(map);
+    wildfireLayerRef.current = L.layerGroup().addTo(map);
 
     map.on('click', (e: L.LeafletMouseEvent) => {
       onMapClick(e.latlng.lat, e.latlng.lng);
     });
+    map.on('zoomend', () => {
+      setMapZoom(map.getZoom());
+    });
+
+    // Report viewport bounds to backend for vessel/aircraft culling (debounced)
+    let viewportTimer: ReturnType<typeof setTimeout> | null = null;
+    const sendViewport = () => {
+      if (viewportTimer) clearTimeout(viewportTimer);
+      viewportTimer = setTimeout(() => {
+        try {
+          if (!mapRef.current) return;
+          const b = mapRef.current.getBounds();
+          (window as any).electronAPI?.setViewport?.({
+            n: b.getNorth(),
+            s: b.getSouth(),
+            e: b.getEast(),
+            w: b.getWest(),
+          });
+        } catch { /* map not ready yet */ }
+      }, 500);
+    };
+    map.on('moveend', sendViewport);
+    map.on('zoomend', sendViewport);
+    // Send initial viewport after map is fully loaded
+    map.on('load', sendViewport);
+    setTimeout(sendViewport, 2000);
+
+    // Global functions for aircraft popup buttons (metadata + track loading)
+    (window as any)._loadAircraftMeta = async (icao24: string) => {
+      const el = document.getElementById(`ac-meta-${icao24}`);
+      if (!el) return;
+      el.textContent = 'Fetching...';
+      try {
+        const meta = await (window as any).electronAPI?.getAircraftMetadata?.(icao24);
+        if (!meta || !meta.registration) {
+          el.textContent = 'No metadata available';
+          return;
+        }
+        el.innerHTML = `<b>${meta.manufacturerName} ${meta.model}</b>` +
+          (meta.registration ? `<br/>Reg: ${meta.registration}` : '') +
+          (meta.operator ? `<br/>Operator: ${meta.operator}` : '') +
+          (meta.owner ? `<br/>Owner: ${meta.owner}` : '') +
+          (meta.typecode ? `<br/>Type: ${meta.typecode}` : '');
+      } catch {
+        el.textContent = 'Failed to load';
+      }
+    };
+
+    (window as any)._loadAircraftTrack = async (icao24: string) => {
+      const el = document.getElementById(`ac-meta-${icao24}`);
+      if (!el) return;
+      el.textContent = 'Fetching track...';
+      try {
+        const track = await (window as any).electronAPI?.getAircraftTrack?.(icao24);
+        if (!track || track.length < 2) {
+          el.textContent = 'No track data available';
+          return;
+        }
+        // Draw track polyline on the map
+        const latlngs = track.map((p: any) => [p.lat, p.lon] as [number, number]);
+        const trackLine = L.polyline(latlngs, {
+          color: '#fbbf24',
+          weight: 2,
+          opacity: 0.7,
+          dashArray: '5,5',
+        }).addTo(map);
+        el.textContent = `Track: ${track.length} waypoints (${track[0].lat.toFixed(2)},${track[0].lon.toFixed(2)} → ${track[track.length-1].lat.toFixed(2)},${track[track.length-1].lon.toFixed(2)})`;
+        // Remove track after 30 seconds
+        setTimeout(() => trackLine.remove(), 30000);
+      } catch {
+        el.textContent = 'Failed to load track';
+      }
+    };
 
     return () => {
       map.remove();
       mapRef.current = null;
+      delete (window as any)._loadAircraftMeta;
+      delete (window as any)._loadAircraftTrack;
     };
   }, []);
 
@@ -177,7 +313,7 @@ export default function WeatherMap({
     const map = mapRef.current;
 
     // Show cloud overlay when satellite layer is on but no satellite frames from RainViewer
-    const hasSatelliteFrames = radarData?.satellite?.length > 0;
+    const hasSatelliteFrames = (radarData?.satellite?.length ?? 0) > 0;
     const shouldShowClouds = layers.satellite && !hasSatelliteFrames && timeControl.frameType === 'satellite';
 
     if (shouldShowClouds) {
@@ -578,22 +714,16 @@ export default function WeatherMap({
       const ageSec = (now - strike.time) / 1000;
       // Color by age: white (0-30s), yellow (30-60s), orange (1-5min), red (5-20min)
       let color: string;
-      let size: number;
-      if (ageSec < 30) { color = '#ffffff'; size = 8; }
-      else if (ageSec < 60) { color = '#ffeb3b'; size = 7; }
-      else if (ageSec < 300) { color = '#ff9800'; size = 6; }
-      else { color = '#f44336'; size = 5; }
+      if (ageSec < 30) { color = '#ffffff'; }
+      else if (ageSec < 60) { color = '#ffeb3b'; }
+      else if (ageSec < 300) { color = '#ff9800'; }
+      else { color = '#f44336'; }
 
       const isFresh = ageSec < 30;
 
-      L.circleMarker([strike.lat, strike.lon], {
-        radius: size,
-        color,
-        fillColor: color,
-        fillOpacity: isFresh ? 0.9 : 0.6,
-        weight: 2,
-        className: isFresh ? 'lightning-strike-fresh' : '',
-      }).addTo(lightningLayerRef.current);
+      const icon = buildLightningIcon(color, isFresh);
+      L.marker([strike.lat, strike.lon], { icon, interactive: false })
+        .addTo(lightningLayerRef.current);
     }
   }, [lightningStrikes, layers.lightning]);
 
@@ -683,28 +813,46 @@ export default function WeatherMap({
 
       const radius = s.type === 'storm' ? 8 : s.type === 'lightning' ? 6 : 5;
 
-      L.circleMarker([s.lat, s.lon], {
-        radius,
-        color,
-        fillColor: color,
-        fillOpacity: s.invalidated ? 0.2 : 0.7,
-        weight: 1.5,
-        className: s.invalidated ? 'opacity-40' : '',
-      })
+      // Storms and lightning stay as circle markers (transient events)
+      if (s.type === 'storm' || s.type === 'lightning') {
+        L.circleMarker([s.lat, s.lon], {
+          radius,
+          color,
+          fillColor: color,
+          fillOpacity: s.invalidated ? 0.2 : 0.7,
+          weight: 1.5,
+          className: s.invalidated ? 'opacity-40' : '',
+        })
+          .bindPopup(popupHtml)
+          .addTo(climateLayerRef.current);
+        continue;
+      }
+
+      // Pictographic icons for buoys, argo floats, carbon stations, weather stations
+      const statusColor = s.invalidated ? '#dc2626' : '#10b981';
+      const icon = buildClimateStationIcon(s.type, color, statusColor, !!s.invalidated);
+      L.marker([s.lat, s.lon], { icon })
         .bindPopup(popupHtml)
         .addTo(climateLayerRef.current);
     }
   }, [climateStations, climateMeasurements, layers.climateStations, layers.oceanBuoys, layers.argoFloats, layers.weatherStations, layers.carbonStations]);
 
-  // Update vessel markers
+  // Update vessel markers — hybrid rendering:
+  // Zoomed out (<=7): canvas circle markers (handles 10k+ vessels efficiently)
+  // Zoomed in (>7): pictographic ship icons rotated to heading
   useEffect(() => {
-    if (!mapRef.current || !vesselLayerRef.current) return;
+    const map = mapRef.current;
+    if (!map || !vesselLayerRef.current) return;
     vesselLayerRef.current.clearLayers();
 
     if (!layers.vessels || !climateVessels.length) return;
 
+    const zoom = map.getZoom();
+    const useIcons = zoom > 5;
+
     // Safety net only — backend already filters stationary/in-port vessels
-    const MAX_VESSEL_MARKERS = 10000;
+    // When using DOM icons (zoomed in), cap lower for performance
+    const MAX_VESSEL_MARKERS = useIcons ? 2000 : 10000;
     const vesselsToRender = climateVessels.length > MAX_VESSEL_MARKERS
       ? climateVessels.slice(0, MAX_VESSEL_MARKERS)
       : climateVessels;
@@ -718,17 +866,430 @@ export default function WeatherMap({
       if (v.destination) popupHtml += `<br/>Dest: ${v.destination}`;
       popupHtml += '</div>';
 
-      L.circleMarker([v.lat, v.lon], {
-        radius: 4,
+      if (useIcons) {
+        // Ship icon rotated to vessel heading (DOM-based, only when zoomed in)
+        const icon = buildVesselIcon(color, v.course, false);
+        L.marker([v.lat, v.lon], { icon })
+          .bindPopup(popupHtml)
+          .addTo(vesselLayerRef.current);
+      } else {
+        // Canvas circle marker (efficient for thousands of vessels)
+        L.circleMarker([v.lat, v.lon], {
+          radius: 4,
+          color,
+          fillColor: color,
+          fillOpacity: 0.6,
+          weight: 1,
+        })
+          .bindPopup(popupHtml)
+          .addTo(vesselLayerRef.current);
+      }
+    }
+  }, [climateVessels, layers.vessels, mapZoom]);
+
+  // Update aircraft markers (ADS-B from OpenSky Network)
+  // Features: altitude color-coding, altitude filtering, on-demand metadata + flight tracks
+  useEffect(() => {
+    if (!mapRef.current || !aircraftLayerRef.current) return;
+    aircraftLayerRef.current.clearLayers();
+
+    if (!layers.aircraft) return;
+    if (!aircraft || aircraft.length === 0) return;
+
+    const zoom = mapRef.current.getZoom();
+    const useIcons = zoom > 5;
+
+    // Altitude filtering (from aircraftAltitudeFilter prop)
+    const minAlt = aircraftAltitudeFilter?.min ?? -Infinity;
+    const maxAlt = aircraftAltitudeFilter?.max ?? Infinity;
+    const filtered = aircraft.filter((a: any) => {
+      const altFt = a.altitudeFt ?? (a.onGround ? 0 : undefined);
+      if (altFt === undefined) return true; // Show unknown altitude
+      return altFt >= minAlt && altFt <= maxAlt;
+    });
+
+    // Cap for performance
+    const MAX_AIRCRAFT = useIcons ? 2000 : 10000;
+    const aircraftToRender = filtered.length > MAX_AIRCRAFT
+      ? filtered.slice(0, MAX_AIRCRAFT)
+      : filtered;
+
+    for (const a of aircraftToRender) {
+      // Color by altitude: high = blue, medium = cyan, low = yellow, ground = green
+      let color = '#00aaff';
+      const altFt = a.altitudeFt;
+      if (a.onGround) color = '#10b981';
+      else if (altFt === undefined) color = '#6b7280';
+      else if (altFt > 30000) color = '#3b82f6';
+      else if (altFt > 15000) color = '#06b6d4';
+      else if (altFt > 5000) color = '#fbbf24';
+      else color = '#f97316';
+
+      const speedKt = a.velocityMs ? Math.round(a.velocityMs * 1.94384) : undefined;
+      const icaoUpper = a.icao24.toUpperCase();
+
+      // Popup with on-demand metadata loading button
+      let popupHtml = `<div class="custom-tooltip" id="ac-popup-${a.icao24}">
+        <b>${a.callsign}</b><br/>
+        <span style="color:${color}">✈ ${icaoUpper}</span>`;
+      if (a.originCountry) popupHtml += `<br/>Origin: ${a.originCountry}`;
+      if (altFt !== undefined) popupHtml += `<br/>Alt: ${Math.round(altFt).toLocaleString()} ft`;
+      if (speedKt !== undefined) popupHtml += `<br/>Speed: ${speedKt} kt`;
+      if (a.heading !== undefined) popupHtml += `<br/>Heading: ${Math.round(a.heading)}°`;
+      if (a.onGround) popupHtml += `<br/>Status: On ground`;
+      popupHtml += `<br/><div id="ac-meta-${a.icao24}" style="margin-top:4px;font-size:10px;color:#888">Loading details...</div>`;
+      popupHtml += `<div style="margin-top:4px;display:flex;gap:4px">`;
+      popupHtml += `<button onclick="window._loadAircraftMeta('${a.icao24}')" style="font-size:9px;padding:2px 6px;cursor:pointer;background:#1a2030;color:#06b6d4;border:1px solid #06b6d4;border-radius:3px">Info</button>`;
+      popupHtml += `<button onclick="window._loadAircraftTrack('${a.icao24}')" style="font-size:9px;padding:2px 6px;cursor:pointer;background:#1a2030;color:#fbbf24;border:1px solid #fbbf24;border-radius:3px">Track</button>`;
+      popupHtml += `</div></div>`;
+
+      if (useIcons) {
+        // Plane icon rotated to heading
+        const size = 18;
+        const rotation = a.heading ?? 0;
+        const svg = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="transform:rotate(${rotation}deg);filter:drop-shadow(0 0 3px ${color})">
+          <path d="M12 2 L13 9 L22 13 L22 15 L13 13 L13 18 L16 20 L16 22 L12 21 L8 22 L8 20 L11 18 L11 13 L2 15 L2 13 L11 9 Z" fill="${color}" stroke="${color}" stroke-width="0.5" stroke-linejoin="round"/>
+        </svg>`;
+        const icon = L.divIcon({
+          className: 'pictographic-marker',
+          html: svg,
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
+          popupAnchor: [0, -size / 2],
+        });
+        L.marker([a.lat, a.lon], { icon })
+          .bindPopup(popupHtml)
+          .addTo(aircraftLayerRef.current);
+      } else {
+        // Canvas circle marker (efficient for thousands)
+        L.circleMarker([a.lat, a.lon], {
+          radius: 3,
+          color,
+          fillColor: color,
+          fillOpacity: 0.7,
+          weight: 1,
+        })
+          .bindPopup(popupHtml)
+          .addTo(aircraftLayerRef.current);
+      }
+    }
+  }, [aircraft, layers.aircraft, mapZoom, aircraftAltitudeFilter]);
+
+  // Aircraft density heatmap — grid-based congestion visualization
+  useEffect(() => {
+    if (!mapRef.current || !aircraftLayerRef.current) return;
+    if (!layers.aircraft || !aircraft || aircraft.length === 0) return;
+
+    // Only show heatmap when zoomed out (dots mode) and aircraft count is high
+    const zoom = mapRef.current.getZoom();
+    if (zoom > 5) return;
+
+    // Build a density grid (2-degree cells)
+    const grid = new Map<string, { lat: number; lon: number; count: number }>();
+    for (const a of aircraft) {
+      const key = `${Math.floor(a.lat / 2) * 2},${Math.floor(a.lon / 2) * 2}`;
+      const existing = grid.get(key);
+      if (existing) {
+        existing.count++;
+      } else {
+        grid.set(key, { lat: Math.floor(a.lat / 2) * 2 + 1, lon: Math.floor(a.lon / 2) * 2 + 1, count: 1 });
+      }
+    }
+
+    // Draw density circles for high-congestion cells
+    for (const cell of grid.values()) {
+      if (cell.count < 10) continue; // Only show congested cells
+      const opacity = Math.min(0.15, cell.count / 500);
+      const radius = Math.min(30, 5 + cell.count / 10);
+      L.circleMarker([cell.lat, cell.lon], {
+        radius,
+        color: '#f97316',
+        fillColor: '#f97316',
+        fillOpacity: opacity,
+        weight: 0,
+        interactive: false,
+      }).addTo(aircraftLayerRef.current!);
+    }
+  }, [aircraft, layers.aircraft, mapZoom]);
+
+  // Update earthquake markers (USGS)
+  useEffect(() => {
+    if (!mapRef.current || !seismicLayerRef.current) return;
+    seismicLayerRef.current.clearLayers();
+    if (!layers.earthquakes || !earthquakes || earthquakes.length === 0) return;
+
+    for (const eq of earthquakes) {
+      // Color by magnitude: red >=6, orange >=4.5, yellow >=3, green <3
+      let color = '#10b981';
+      if (eq.mag >= 6) color = '#ef4444';
+      else if (eq.mag >= 4.5) color = '#f97316';
+      else if (eq.mag >= 3) color = '#fbbf24';
+
+      // Radius scales with magnitude
+      const radius = Math.max(4, eq.mag * 3);
+
+      let popupHtml = `<div class="custom-tooltip"><b>M${eq.mag.toFixed(1)} Earthquake</b><br/><span style="color:${color}">${eq.place}</span>`;
+      popupHtml += `<br/>Depth: ${eq.depth.toFixed(1)} km`;
+      popupHtml += `<br/>Time: ${new Date(eq.time).toLocaleString()}`;
+      if (eq.tsunami) popupHtml += `<br/><span style="color:#ef4444">⚠ TSUNAMI WARNING</span>`;
+      if (eq.alertLevel) popupHtml += `<br/>Alert: ${eq.alertLevel.toUpperCase()}`;
+      popupHtml += `<br/><a href="${eq.url}" target="_blank">USGS Details</a></div>`;
+
+      // Circle with pulsing animation for significant events
+      L.circleMarker([eq.lat, eq.lon], {
+        radius,
+        color,
+        fillColor: color,
+        fillOpacity: 0.3,
+        weight: 2,
+      })
+        .bindPopup(popupHtml)
+        .addTo(seismicLayerRef.current);
+
+      // Outer ring for M>=5
+      if (eq.mag >= 5) {
+        L.circleMarker([eq.lat, eq.lon], {
+          radius: radius + 8,
+          color,
+          fillColor: 'transparent',
+          fillOpacity: 0,
+          weight: 1,
+          opacity: 0.4,
+          dashArray: '4,4',
+        })
+          .addTo(seismicLayerRef.current);
+      }
+    }
+  }, [earthquakes, layers.earthquakes]);
+
+  // Update wildfire markers (NASA FIRMS)
+  useEffect(() => {
+    if (!mapRef.current || !wildfireLayerRef.current) return;
+    wildfireLayerRef.current.clearLayers();
+    if (!layers.wildfires || !wildfires || wildfires.length === 0) return;
+
+    const zoom = mapRef.current.getZoom();
+    const useIcons = zoom > 5;
+
+    // Cap for performance
+    const MAX_FIRES = useIcons ? 3000 : 8000;
+    const firesToRender = wildfires.length > MAX_FIRES
+      ? wildfires.slice(0, MAX_FIRES)
+      : wildfires;
+
+    for (const fire of firesToRender) {
+      // Color by brightness temperature
+      let color = '#f97316';
+      if (fire.brightness > 350) color = '#ef4444';
+      else if (fire.brightness > 330) color = '#f97316';
+      else color = '#fbbf24';
+
+      let popupHtml = `<div class="custom-tooltip"><b>🔥 Active Fire</b><br/><span style="color:${color}">${fire.satellite} detection</span>`;
+      popupHtml += `<br/>Brightness: ${fire.brightness}K`;
+      popupHtml += `<br/>FRP: ${fire.frp.toFixed(1)} MW`;
+      popupHtml += `<br/>Confidence: ${fire.confidence}`;
+      popupHtml += `<br/>Acquired: ${new Date(fire.acqDate).toLocaleString()}`;
+      popupHtml += `<br/>Day/Night: ${fire.daynight === 'D' ? 'Day' : 'Night'}</div>`;
+
+      if (useIcons) {
+        // Flame icon
+        const size = 16;
+        const svg = `<svg width="${size}" height="${size}" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" style="filter:drop-shadow(0 0 3px ${color})">
+          <path d="M12 2 C10 6 8 8 8 12 C8 16 10 18 12 18 C14 18 16 16 16 12 C16 8 14 6 12 2 Z M12 8 C11 10 10 11 10 13 C10 15 11 16 12 16 C13 16 14 15 14 13 C14 11 13 10 12 8 Z" fill="${color}" stroke="${color}" stroke-width="0.5"/>
+        </svg>`;
+        const icon = L.divIcon({
+          className: 'pictographic-marker',
+          html: svg,
+          iconSize: [size, size],
+          iconAnchor: [size / 2, size / 2],
+          popupAnchor: [0, -size / 2],
+        });
+        L.marker([fire.lat, fire.lon], { icon })
+          .bindPopup(popupHtml)
+          .addTo(wildfireLayerRef.current);
+      } else {
+        L.circleMarker([fire.lat, fire.lon], {
+          radius: 3,
+          color,
+          fillColor: color,
+          fillOpacity: 0.7,
+          weight: 1,
+        })
+          .bindPopup(popupHtml)
+          .addTo(wildfireLayerRef.current);
+      }
+    }
+  }, [wildfires, layers.wildfires, mapZoom]);
+
+  // Update power grid interconnects — glowing network lines
+  useEffect(() => {
+    if (!mapRef.current || !gridInterconnectLayerRef.current) return;
+    gridInterconnectLayerRef.current.clearLayers();
+
+    if (!layers.gridInterconnects || !gridInterconnects?.length) return;
+
+    const assetMap = new Map<string, GridAsset>();
+    for (const a of gridAssets ?? []) assetMap.set(a.id, a);
+
+    for (const link of gridInterconnects) {
+      const src = assetMap.get(link.sourceAssetId);
+      const tgt = assetMap.get(link.targetAssetId);
+      if (!src || !tgt) continue;
+
+      // Only show interconnects between visible asset types
+      const srcVisible = isAssetTypeVisible(src.type, layers);
+      const tgtVisible = isAssetTypeVisible(tgt.type, layers);
+      if (!srcVisible && !tgtVisible) continue;
+
+      const lineColor = link.type === 'fiber' ? '#ec4899' : link.type === 'dc_line' ? '#8b5cf6' : '#00ffcc';
+      const dashArray = link.type === 'fiber' ? '2,3' : link.type === 'dc_line' ? '8,4' : undefined;
+      const weight = link.type === 'fiber' ? 1 : 1.5;
+
+      L.polyline([[src.lat, src.lon], [tgt.lat, tgt.lon]], {
+        color: lineColor,
+        weight,
+        opacity: 0.5,
+        dashArray,
+        className: 'grid-interconnect-flow',
+        interactive: false,
+      }).addTo(gridInterconnectLayerRef.current);
+    }
+  }, [gridInterconnects, gridAssets, layers.gridInterconnects, layers.powerPlants, layers.substations, layers.dataCenters, layers.aiCenters, layers.renewableFarms, layers.batteryStorage]);
+
+  // Update power grid asset markers — pictographic icons
+  useEffect(() => {
+    if (!mapRef.current || !powerGridLayerRef.current) return;
+    powerGridLayerRef.current.clearLayers();
+
+    if (!gridAssets?.length) return;
+
+    for (const asset of gridAssets) {
+      // Check if this asset type's layer is enabled
+      if (!isAssetTypeVisible(asset.type, layers)) continue;
+
+      const color = ASSET_TYPE_COLORS[asset.type] ?? '#6b7280';
+      const health = gridAssetHealth?.get(asset.id);
+      const status: GridIntegrityStatus = asset.invalidated ? 'invalidated' : health?.status ?? 'unknown';
+      const statusColor = GRID_STATUS_COLORS[status];
+      const isSelected = selectedGridAsset?.id === asset.id;
+
+      const icon = buildGridAssetIcon(asset.type, color, statusColor, isSelected);
+
+      const m = gridMeasurements?.get(asset.id);
+      let popupHtml = `<div class="custom-tooltip"><b>${asset.name}</b><br/>`;
+      popupHtml += `<span style="color:${color}">${ASSET_TYPE_LABELS[asset.type]}</span>`;
+      if (asset.owner) popupHtml += `<br/><span style="color:#5a6478">${asset.owner}</span>`;
+      if (asset.capacityMw) popupHtml += `<br/>Capacity: ${asset.capacityMw} MW`;
+      if (asset.energyType) popupHtml += `<br/>Energy: ${asset.energyType}`;
+      if (asset.voltageKv) popupHtml += `<br/>Voltage: ${asset.voltageKv} kV`;
+      if (m) {
+        const fields: string[] = [];
+        if (m.generationMw !== undefined) fields.push(`Gen: ${m.generationMw.toFixed(0)} MW`);
+        if (m.loadMw !== undefined) fields.push(`Load: ${m.loadMw.toFixed(0)} MW`);
+        if (m.utilizationPercent !== undefined) fields.push(`Util: ${m.utilizationPercent.toFixed(0)}%`);
+        if (m.pue !== undefined) fields.push(`PUE: ${m.pue.toFixed(2)}`);
+        if (m.temperatureC !== undefined) fields.push(`Temp: ${m.temperatureC.toFixed(1)}°C`);
+        if (m.frequencyHz !== undefined) fields.push(`Freq: ${m.frequencyHz.toFixed(2)} Hz`);
+        if (m.storedMwh !== undefined) fields.push(`Stored: ${m.storedMwh.toFixed(0)} MWh`);
+        if (fields.length) popupHtml += `<br/><span style="color:#c0c8d8">${fields.join(' · ')}</span>`;
+      }
+      if (health) {
+        popupHtml += `<br/><span style="color:${statusColor}">Health: ${health.integrityScore.toFixed(0)}% (${status})</span>`;
+      }
+      popupHtml += '</div>';
+
+      L.marker([asset.lat, asset.lon], { icon })
+        .bindPopup(popupHtml)
+        .on('click', () => {
+          // Close the leaflet popup so the detail panel is the primary view
+          mapRef.current?.closePopup();
+          onSelectGridAsset?.(asset);
+        })
+        .addTo(powerGridLayerRef.current);
+    }
+  }, [gridAssets, gridMeasurements, gridAssetHealth, layers.powerPlants, layers.substations, layers.dataCenters, layers.aiCenters, layers.renewableFarms, layers.batteryStorage, selectedGridAsset, onSelectGridAsset]);
+
+  // Update network connection arcs
+  useEffect(() => {
+    if (!mapRef.current || !networkLayerRef.current) return;
+    networkLayerRef.current.clearLayers();
+
+    if (!layers.networkConnections) return;
+    if (!netConnections || netConnections.length === 0) return;
+    if (!netUserLocation) return;
+
+    const userLat = netUserLocation.lat;
+    const userLon = netUserLocation.lon;
+
+    // Limit to avoid overwhelming the map
+    const MAX_ARCS = 500;
+    const connsToRender = netConnections.length > MAX_ARCS
+      ? netConnections.slice(0, MAX_ARCS)
+      : netConnections;
+
+    // Group by remote IP to avoid drawing duplicate arcs to same location
+    const drawnIPs = new Set<string>();
+
+    for (const conn of connsToRender) {
+      if (!conn.geo) continue;
+      const ipKey = conn.geo.ip;
+      if (drawnIPs.has(ipKey)) continue;
+      drawnIPs.add(ipKey);
+
+      const remoteLat = conn.geo.lat;
+      const remoteLon = conn.geo.lon;
+
+      // Draw arc from user location to remote endpoint
+      const latlngs: [number, number][] = [
+        [userLat, userLon],
+        [remoteLat, remoteLon],
+      ];
+
+      // Color by protocol
+      const color = conn.protocol === 'UDP' ? '#f59e0b' : '#00aaff';
+
+      // Curved arc using spline interpolation
+      const midLat = (userLat + remoteLat) / 2;
+      const midLon = (userLon + remoteLon) / 2;
+      const dist = Math.sqrt((remoteLat - userLat) ** 2 + (remoteLon - userLon) ** 2);
+      const offsetLat = midLat + dist * 0.15 * Math.sign(remoteLon - userLon || 1);
+      const arcPoints: [number, number][] = [
+        [userLat, userLon],
+        [offsetLat, midLon],
+        [remoteLat, remoteLon],
+      ];
+
+      L.polyline(arcPoints, {
+        color,
+        weight: 1,
+        opacity: 0.4,
+        className: 'network-arc',
+      }).addTo(networkLayerRef.current);
+
+      // Remote endpoint marker
+      L.circleMarker([remoteLat, remoteLon], {
+        radius: 3,
         color,
         fillColor: color,
         fillOpacity: 0.6,
         weight: 1,
       })
-        .bindPopup(popupHtml)
-        .addTo(vesselLayerRef.current);
+        .bindPopup(`<div class="custom-tooltip"><b>${conn.geo.ip}</b><br/>${conn.geo.city}, ${conn.geo.country}<br/>${conn.geo.isp}<br/>Process: ${conn.processName}</div>`)
+        .addTo(networkLayerRef.current);
     }
-  }, [climateVessels, layers.vessels]);
+
+    // User location marker with pulse
+    L.circleMarker([userLat, userLon], {
+      radius: 6,
+      color: '#00ff88',
+      fillColor: '#00ff88',
+      fillOpacity: 0.8,
+      weight: 2,
+      className: 'network-user-marker',
+    })
+      .bindPopup('<div class="custom-tooltip"><b>Your Location</b><br/>Network monitoring active</div>')
+      .addTo(networkLayerRef.current);
+  }, [netConnections, netUserLocation, layers.networkConnections]);
 
   // Update selected location marker
   const lastLocationKey = useRef<string>('');

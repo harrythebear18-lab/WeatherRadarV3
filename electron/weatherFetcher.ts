@@ -1,7 +1,7 @@
 import * as https from 'https';
 import * as http from 'http';
 import { WebSocket } from 'ws';
-import { ClimateStation, ClimateMeasurement, Storm, StormTrackPoint, LightningStrike, DataSource } from './climateTypes';
+import { ClimateStation, ClimateMeasurement, Storm, StormTrackPoint, LightningStrike, DataSource, Aircraft, Earthquake, SpaceWeatherData, SolarFlare, GeomagneticStorm, Wildfire, AircraftMetadata, FlightTrackPoint } from './climateTypes';
 import { fetchUrl } from './httpUtil';
 
 function safeNum(val: any): number | undefined {
@@ -588,5 +588,484 @@ export class LightningFetcher {
       if (!isDup) result.push(s);
     }
     return result;
+  }
+}
+
+// ─── ADS-B Aircraft Fetcher (OpenSky Network) ───
+// Fetches real-time aircraft state vectors from the OpenSky Network REST API.
+// API docs: https://openskynetwork.github.io/opensky-api/rest.html
+// Rate limits: 400 credits/day for anonymous, 4000 for registered users.
+// Each /states/all call costs 1 credit. We poll every 20s.
+
+export class AircraftFetcher {
+  private static lastFetch = 0;
+  private static readonly MIN_INTERVAL_MS = 15000; // Respect rate limits
+  private static fetchBounds: { lamin: number; lomin: number; lamax: number; lomax: number } | null = null;
+
+  // Metadata cache: ICAO24 → metadata (cached permanently per session)
+  private static metadataCache = new Map<string, AircraftMetadata>();
+
+  /** Fetch aircraft metadata (manufacturer, model, registration, operator) by ICAO24. Cached. */
+  static async fetchMetadata(icao24: string): Promise<AircraftMetadata | null> {
+    const key = icao24.toLowerCase();
+    if (this.metadataCache.has(key)) return this.metadataCache.get(key)!;
+
+    try {
+      const raw = await fetchUrl(
+        `https://opensky-network.org/api/metadata/aircraft/icao/${key}`,
+        10000
+      );
+      const data = JSON.parse(raw);
+      const meta: AircraftMetadata = {
+        icao24: key,
+        registration: data.registration ?? '',
+        manufacturerName: data.manufacturerName ?? '',
+        model: data.model ?? '',
+        typecode: data.typecode ?? '',
+        icaoAircraftClass: data.icaoAircraftClass ?? '',
+        operator: data.operator ?? '',
+        operatorCallsign: data.operatorCallsign ?? '',
+        owner: data.owner ?? '',
+        categoryDescription: data.categoryDescription ?? '',
+      };
+      this.metadataCache.set(key, meta);
+      return meta;
+    } catch {
+      // Metadata not available for this aircraft — cache null to avoid retries
+      this.metadataCache.set(key, { icao24: key, registration: '', manufacturerName: '', model: '', typecode: '', icaoAircraftClass: '', operator: '', operatorCallsign: '', owner: '', categoryDescription: '' });
+      return null;
+    }
+  }
+
+  /** Fetch flight track (trajectory waypoints) for a specific aircraft. */
+  static async fetchTrack(icao24: string): Promise<FlightTrackPoint[]> {
+    try {
+      const key = icao24.toLowerCase();
+      // time=0 means get the live track if there is any flight ongoing
+      const raw = await fetchUrl(
+        `https://opensky-network.org/api/tracks?icao24=${key}&time=0`,
+        10000
+      );
+      const data = JSON.parse(raw);
+      if (!data.path || !Array.isArray(data.path)) return [];
+
+      const points: FlightTrackPoint[] = [];
+      for (const wp of data.path as any[]) {
+        // Each waypoint: [time, latitude, longitude, baro_altitude, true_track, on_ground]
+        points.push({
+          time: wp[0] ?? 0,
+          lat: wp[1],
+          lon: wp[2],
+          altitudeM: wp[3],
+          heading: wp[4],
+          onGround: wp[5] === true,
+        });
+      }
+      return points;
+    } catch {
+      return [];
+    }
+  }
+
+  /** Set bounding box for next fetch (from renderer viewport). null = global. */
+  static setBounds(bounds: { n: number; s: number; e: number; w: number } | null) {
+    if (!bounds) {
+      this.fetchBounds = null;
+      return;
+    }
+    // Only use bounding box if viewport is less than ~half the globe
+    const latSpan = bounds.n - bounds.s;
+    const lonSpan = bounds.e - bounds.w;
+    if (latSpan > 90 || lonSpan > 180) {
+      this.fetchBounds = null;
+      return;
+    }
+    this.fetchBounds = {
+      lamin: Math.max(-90, bounds.s - 5),
+      lomin: Math.max(-180, bounds.w - 5),
+      lamax: Math.min(90, bounds.n + 5),
+      lomax: Math.min(180, bounds.e + 5),
+    };
+  }
+
+  static async fetchAircraft(): Promise<Aircraft[]> {
+    const now = Date.now();
+    if (now - this.lastFetch < this.MIN_INTERVAL_MS) {
+      return [];
+    }
+    this.lastFetch = now;
+
+    try {
+      // Build URL — use bounding box if available to reduce payload
+      let url = 'https://opensky-network.org/api/states/all';
+      if (this.fetchBounds) {
+        const b = this.fetchBounds;
+        url += `?lamin=${b.lamin}&lomin=${b.lomin}&lamax=${b.lamax}&lomax=${b.lomax}`;
+      }
+      const raw = await fetchUrl(url, 20000);
+
+      const data = JSON.parse(raw);
+      if (!data.states || !Array.isArray(data.states)) {
+        console.log('Aircraft: no states in response');
+        return [];
+      }
+
+      const aircraft: Aircraft[] = [];
+      const nowMs = Date.now();
+
+      for (const s of data.states as any[]) {
+        // OpenSky state vector format (array):
+        // [0] icao24, [1] callsign, [2] origin_country, [3] time_position,
+        // [4] last_contact, [5] longitude, [6] latitude, [7] baro_altitude,
+        // [8] on_ground, [9] velocity, [10] true_track, [11] vertical_rate,
+        // [12] sensors, [13] geo_altitude, [14] squawk, [15] spi, [16] position_source
+
+        const icao24 = s[0] as string;
+        const callsign = (s[1] as string)?.trim() || icao24.toUpperCase();
+        const originCountry = s[2] as string;
+        const lastContact = s[4] as number;
+        const lon = safeNum(s[5]);
+        const lat = safeNum(s[6]);
+        const baroAltitude = safeNum(s[7]); // meters
+        const onGround = s[8] === true;
+        const velocity = safeNum(s[9]); // m/s
+        const heading = safeNum(s[10]); // true track degrees
+        const verticalRate = safeNum(s[11]); // m/s
+        const geoAltitude = safeNum(s[13]); // meters
+
+        if (lat === undefined || lon === undefined) continue;
+
+        const altitudeM = baroAltitude ?? geoAltitude;
+        const altitudeFt = altitudeM !== undefined ? altitudeM * 3.28084 : undefined;
+
+        aircraft.push({
+          icao24,
+          callsign,
+          lat,
+          lon,
+          altitudeM,
+          altitudeFt,
+          velocityMs: velocity,
+          heading,
+          verticalRate,
+          onGround,
+          originCountry,
+          lastContact: lastContact ? lastContact * 1000 : nowMs,
+          firstSeen: nowMs,
+        });
+      }
+
+      console.log(`Aircraft fetched: ${aircraft.length} active from OpenSky Network`);
+      return aircraft;
+    } catch (err) {
+      console.error('Aircraft fetch error:', (err as Error).message);
+      return [];
+    }
+  }
+}
+
+// ─── Seismic Fetcher (USGS Earthquake API) ───
+// https://earthquake.usgs.gov/earthquakes/feed/v1.0/
+// Free, no auth. Returns GeoJSON of recent earthquakes.
+
+export class SeismicFetcher {
+  static async fetchRecent(): Promise<Earthquake[]> {
+    try {
+      // All earthquakes in the past day with magnitude >= 2.5
+      const raw = await fetchUrl(
+        'https://earthquake.usgs.gov/earthquakes/feed/v1.0/summary/2.5_day.geojson',
+        20000
+      );
+      const data = JSON.parse(raw);
+      if (!data.features || !Array.isArray(data.features)) {
+        console.log('Seismic: no features in response');
+        return [];
+      }
+
+      const quakes: Earthquake[] = [];
+      for (const f of data.features as any[]) {
+        if (!f.properties || !f.geometry) continue;
+        const coords = f.geometry.coordinates as number[];
+        if (!coords || coords.length < 2) continue;
+
+        quakes.push({
+          id: f.id as string,
+          mag: f.properties.mag ?? 0,
+          place: f.properties.place ?? 'Unknown',
+          lat: coords[1],
+          lon: coords[0],
+          depth: coords[2] ?? 0,
+          time: f.properties.time ?? Date.now(),
+          url: f.properties.url ?? '',
+          tsunami: f.properties.tsunami === 1,
+          sig: f.properties.sig ?? 0,
+          mmi: safeNum(f.properties.mmi),
+          alertLevel: f.properties.alert as 'green' | 'yellow' | 'orange' | 'red' | undefined,
+        });
+      }
+
+      // Sort by magnitude descending
+      quakes.sort((a, b) => b.mag - a.mag);
+      console.log(`Seismic: ${quakes.length} earthquakes (M≥2.5) in past 24h`);
+      return quakes;
+    } catch (err) {
+      console.error('Seismic fetch error:', (err as Error).message);
+      return [];
+    }
+  }
+}
+
+// ─── Space Weather Fetcher (NOAA SWPC) ───
+// https://services.swpc.noaa.gov/
+// Free, no auth. JSON endpoints for solar flares, geomagnetic storms, solar wind.
+
+export class SpaceWeatherFetcher {
+  static async fetch(): Promise<SpaceWeatherData> {
+    const [flares, storms, solarWind] = await Promise.allSettled([
+      this.fetchSolarFlares(),
+      this.fetchGeomagneticStorms(),
+      this.fetchSolarWind(),
+    ]);
+
+    const solarFlares = flares.status === 'fulfilled' ? flares.value : [];
+    const geomagneticStorms = storms.status === 'fulfilled' ? storms.value : [];
+    const sw = solarWind.status === 'fulfilled' ? solarWind.value : null;
+
+    const result: SpaceWeatherData = {
+      solarFlares,
+      geomagneticStorms,
+      kpIndex: sw?.kpIndex,
+      auroraViewline: sw?.auroraViewline,
+      solarWindSpeed: sw?.speed,
+      solarWindDensity: sw?.density,
+      timestamp: Date.now(),
+    };
+
+    console.log(`Space weather: ${solarFlares.length} flares, ${geomagneticStorms.length} geo storms, Kp=${result.kpIndex ?? 'n/a'}, SW speed=${result.solarWindSpeed ?? 'n/a'} km/s`);
+    return result;
+  }
+
+  private static async fetchSolarFlares(): Promise<SolarFlare[]> {
+    try {
+      // GOES X-ray flux — last 6 hours, 1-minute cadence
+      const raw = await fetchUrl(
+        'https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json',
+        15000
+      );
+      const data = JSON.parse(raw);
+      if (!Array.isArray(data)) return [];
+
+      const flares: SolarFlare[] = [];
+      for (const entry of data as any[]) {
+        // Each entry: { time_tag, flux, observed_flux, electron_flux, electron_cont_flux, ratio, status, satellite, class }
+        // The "class" field contains the flare classification (e.g. "M5.2", "X1.3", "C3.1")
+        const cls = (entry.class || entry.flrClass) as string;
+        if (!cls || (cls[0] !== 'M' && cls[0] !== 'X')) continue;
+        const intensity = parseFloat(cls.slice(1)) || 0;
+        const peakTime = entry.time_tag ? new Date(entry.time_tag).getTime() : Date.now();
+
+        flares.push({
+          id: `flare_${peakTime}_${cls}`,
+          classType: cls[0],
+          peakTime,
+          intensity,
+        });
+      }
+
+      // Deduplicate by class+time (1-minute cadence means many entries per flare)
+      const seen = new Set<string>();
+      const deduped = flares.filter(f => {
+        const key = `${f.classType}${f.intensity.toFixed(1)}_${Math.floor(f.peakTime / 60000)}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+
+      deduped.sort((a, b) => b.peakTime - a.peakTime);
+      return deduped.slice(0, 50);
+    } catch {
+      return [];
+    }
+  }
+
+  private static async fetchGeomagneticStorms(): Promise<GeomagneticStorm[]> {
+    try {
+      // NOAA SWPC geomagnetic storm alerts (JSON feed)
+      const raw = await fetchUrl(
+        'https://services.swpc.noaa.gov/products/alerts/geomagnetic_activity_alerts.json',
+        15000
+      );
+      const data = JSON.parse(raw);
+      if (!Array.isArray(data)) return [];
+
+      const storms: GeomagneticStorm[] = [];
+      for (const entry of data as any[]) {
+        const startTime = entry.product_issue_time ? new Date(entry.product_issue_time).getTime() : Date.now();
+        const kpIndex = safeNum(entry.kp_index) ?? 0;
+        const scale = entry.g_scale || (kpIndex >= 9 ? 'G5' : kpIndex >= 8 ? 'G4' : kpIndex >= 7 ? 'G3' : kpIndex >= 6 ? 'G2' : kpIndex >= 5 ? 'G1' : 'None');
+
+        storms.push({
+          id: `geo_${startTime}_${kpIndex}`,
+          startTime,
+          kpIndex,
+          scale,
+          description: entry.message_body?.slice(0, 200) || `${scale} geomagnetic storm`,
+        });
+      }
+
+      storms.sort((a, b) => b.startTime - a.startTime);
+      return storms.slice(0, 20);
+    } catch {
+      // Fallback: derive storms from Kp index if alerts feed unavailable
+      return [];
+    }
+  }
+
+  private static async fetchSolarWind(): Promise<{ kpIndex?: number; auroraViewline?: number; speed?: number; density?: number } | null> {
+    let kpIndex: number | undefined;
+    let speed: number | undefined;
+    let density: number | undefined;
+
+    // Get current Kp from planetary K-index (returns array of objects)
+    try {
+      const kpRaw = await fetchUrl(
+        'https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json',
+        15000
+      );
+      const kpData = JSON.parse(kpRaw);
+      if (Array.isArray(kpData) && kpData.length >= 1) {
+        const lastKp = kpData[kpData.length - 1] as any;
+        // Format: { time_tag, Kp, a_running, station_count }
+        kpIndex = safeNum(lastKp?.Kp) ?? safeNum(lastKp?.kp);
+      }
+    } catch { /* Kp endpoint optional */ }
+
+    // Get solar wind plasma data (speed, density)
+    try {
+      const plasmaRaw = await fetchUrl(
+        'https://services.swpc.noaa.gov/products/solar-wind/plasma-1-day.json',
+        15000
+      );
+      const plasmaData = JSON.parse(plasmaRaw);
+      if (Array.isArray(plasmaData) && plasmaData.length >= 2) {
+        // Format: [time_tag, density, speed, temperature]
+        const lastPlasma = plasmaData[plasmaData.length - 1] as any[];
+        density = safeNum(lastPlasma?.[1]);
+        speed = safeNum(lastPlasma?.[2]);
+      }
+    } catch { /* plasma endpoint optional */ }
+
+    if (kpIndex === undefined && speed === undefined && density === undefined) return null;
+
+    return {
+      kpIndex,
+      speed,
+      density,
+    };
+  }
+}
+
+// ─── Wildfire Fetcher (NASA FIRMS) ───
+// NASA FIRMS provides fire detection data via their API.
+// We use the open WFS/WMS feed or the REST API with a map key.
+// For no-auth access, we can use the FIRMS open data feed.
+
+export class WildfireFetcher {
+  private static lastFetch = 0;
+  private static readonly MIN_INTERVAL_MS = 60000; // 1 minute minimum between fetches
+
+  static async fetchRecent(): Promise<Wildfire[]> {
+    const now = Date.now();
+    if (now - this.lastFetch < this.MIN_INTERVAL_MS) {
+      return [];
+    }
+    this.lastFetch = now;
+
+    try {
+      // NASA FIRMS API — use DEMO_KEY with a smaller bounding box to avoid 400 errors
+      // Fetch North America + South America region (most active fire area)
+      // The API limits area size; we fetch multiple regions and merge
+      const regions = [
+        { name: 'Americas', box: '-170,-60,-30,75' },
+        { name: 'Europe/Africa', box: '-30,-40,60,75' },
+        { name: 'Asia/Pacific', box: '60,-50,180,75' },
+      ];
+
+      const fires: Wildfire[] = [];
+      for (const region of regions) {
+        try {
+          const raw = await fetchUrl(
+            `https://firms.modaps.eosdis.nasa.gov/api/area/csv/DEMO_KEY/${region.box}/1/VIIRS`,
+            25000
+          );
+          if (raw.startsWith('<') || raw.startsWith('{')) continue; // Error response
+
+          const lines = raw.trim().split('\n');
+          if (lines.length < 2) continue;
+
+          const headers = lines[0].split(',').map(h => h.trim());
+          this.parseFireCsv(lines, headers, fires);
+        } catch { /* skip region on error */ }
+      }
+
+      // Filter to high-confidence detections and sort by brightness
+      const significant = fires
+        .filter(f => f.confidence === 'high' || f.confidence === 'nominal')
+        .sort((a, b) => b.brightness - a.brightness)
+        .slice(0, 5000); // Cap at 5000 most intense
+
+      console.log(`Wildfire: ${significant.length} active fire detections (from ${fires.length} total)`);
+      return significant;
+    } catch (err) {
+      console.error('Wildfire fetch error:', (err as Error).message);
+      return [];
+    }
+  }
+
+  private static parseFireCsv(lines: string[], headers: string[], fires: Wildfire[]): void {
+    const latIdx = headers.indexOf('latitude');
+    const lonIdx = headers.indexOf('longitude');
+    const brightIdx = headers.indexOf('bright_ti4');
+    const scanIdx = headers.indexOf('scan');
+    const trackIdx = headers.indexOf('track');
+    const acqDateIdx = headers.indexOf('acq_date');
+    const acqTimeIdx = headers.indexOf('acq_time');
+    const confIdx = headers.indexOf('confidence');
+    const frpIdx = headers.indexOf('frp');
+    const satIdx = headers.indexOf('satellite');
+    const dnIdx = headers.indexOf('daynight');
+
+    if (latIdx < 0 || lonIdx < 0) return;
+
+    for (let i = 1; i < lines.length; i++) {
+      const cols = lines[i].split(',');
+      const lat = safeNum(cols[latIdx]);
+      const lon = safeNum(cols[lonIdx]);
+      if (lat === undefined || lon === undefined) continue;
+
+      const acqDateStr = acqDateIdx >= 0 ? cols[acqDateIdx] : '';
+      const acqTimeStr = acqTimeIdx >= 0 ? cols[acqTimeIdx] : '';
+      let acqTime = Date.now();
+      if (acqDateStr) {
+        try {
+          const timeStr = acqTimeStr ? acqTimeStr.replace(/(\d{2})(\d{2})/, '$1:$2') : '00:00';
+          acqTime = new Date(`${acqDateStr}T${timeStr}:00Z`).getTime();
+        } catch { /* use default */ }
+      }
+
+      fires.push({
+        id: `fire_${i}_${lat.toFixed(3)}_${lon.toFixed(3)}`,
+        lat,
+        lon,
+        brightness: safeNum(cols[brightIdx]) ?? 0,
+        scan: safeNum(cols[scanIdx]) ?? 0,
+        track: safeNum(cols[trackIdx]) ?? 0,
+        acqDate: acqTime,
+        confidence: confIdx >= 0 ? cols[confIdx] : 'nominal',
+        frp: safeNum(cols[frpIdx]) ?? 0,
+        satellite: satIdx >= 0 ? cols[satIdx] : 'VIIRS',
+        daynight: dnIdx >= 0 ? (cols[dnIdx] as 'D' | 'N') : 'D',
+      });
+    }
   }
 }

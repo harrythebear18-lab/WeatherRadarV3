@@ -127,7 +127,21 @@ export interface LayerState {
   weatherStations: boolean;
   carbonStations: boolean;
   vessels: boolean;
+  aircraft: boolean;
+  earthquakes: boolean;
+  wildfires: boolean;
+  spaceWeather: boolean;
   regionTemps: boolean;
+  // Grid / power infrastructure layers
+  powerPlants: boolean;
+  substations: boolean;
+  dataCenters: boolean;
+  aiCenters: boolean;
+  renewableFarms: boolean;
+  batteryStorage: boolean;
+  gridInterconnects: boolean;
+  // Network monitoring layers
+  networkConnections: boolean;
 }
 
 export type PlayState = 'paused' | 'playing';
@@ -283,6 +297,101 @@ export interface ClimateVessel {
   flag?: string;
   destination?: string;
   timestamp: number;
+}
+
+export interface Aircraft {
+  icao24: string;
+  callsign: string;
+  lat: number;
+  lon: number;
+  altitudeM?: number;
+  altitudeFt?: number;
+  velocityMs?: number;
+  heading?: number;
+  verticalRate?: number;
+  onGround: boolean;
+  originCountry: string;
+  lastContact: number;
+  firstSeen: number;
+  category?: string;
+}
+
+export interface AircraftMetadata {
+  icao24: string;
+  registration: string;
+  manufacturerName: string;
+  model: string;
+  typecode: string;
+  icaoAircraftClass: string;
+  operator: string;
+  operatorCallsign: string;
+  owner: string;
+  categoryDescription: string;
+}
+
+export interface FlightTrackPoint {
+  time: number;
+  lat: number;
+  lon: number;
+  altitudeM?: number;
+  heading?: number;
+  onGround: boolean;
+}
+
+export interface Earthquake {
+  id: string;
+  mag: number;
+  place: string;
+  lat: number;
+  lon: number;
+  depth: number;
+  time: number;
+  url: string;
+  tsunami: boolean;
+  sig: number;
+  mmi?: number;
+  alertLevel?: 'green' | 'yellow' | 'orange' | 'red';
+}
+
+export interface SolarFlare {
+  id: string;
+  classType: string;
+  peakTime: number;
+  location?: string;
+  intensity: number;
+}
+
+export interface GeomagneticStorm {
+  id: string;
+  startTime: number;
+  endTime?: number;
+  kpIndex: number;
+  scale: string;
+  description: string;
+}
+
+export interface SpaceWeatherData {
+  solarFlares: SolarFlare[];
+  geomagneticStorms: GeomagneticStorm[];
+  kpIndex?: number;
+  auroraViewline?: number;
+  solarWindSpeed?: number;
+  solarWindDensity?: number;
+  timestamp: number;
+}
+
+export interface Wildfire {
+  id: string;
+  lat: number;
+  lon: number;
+  brightness: number;
+  scan: number;
+  track: number;
+  acqDate: number;
+  confidence: string;
+  frp: number;
+  satellite: string;
+  daynight: 'D' | 'N';
 }
 
 // ─── Climate Verification / Integrity types ───

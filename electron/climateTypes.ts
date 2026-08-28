@@ -117,6 +117,107 @@ export interface Vessel {
   timestamp: number;
 }
 
+export interface Aircraft {
+  icao24: string;       // Unique ICAO 24-bit transponder address (hex)
+  callsign: string;     // Flight callsign (e.g. "BAW123")
+  lat: number;
+  lon: number;
+  altitudeM?: number;       // Barometric altitude in meters
+  altitudeFt?: number;      // Altitude in feet
+  velocityMs?: number;      // Velocity in m/s
+  heading?: number;         // True track in degrees
+  verticalRate?: number;    // Vertical rate in m/s
+  onGround: boolean;
+  originCountry: string;    // Origin country ISO2
+  lastContact: number;      // Unix timestamp (seconds)
+  firstSeen: number;        // When we first saw this aircraft
+  category?: string;        // Aircraft category description
+}
+
+export interface AircraftMetadata {
+  icao24: string;
+  registration: string;       // e.g. "D-AIBD"
+  manufacturerName: string;   // e.g. "Airbus"
+  model: string;              // e.g. "A319"
+  typecode: string;           // e.g. "A319"
+  icaoAircraftClass: string;  // e.g. "L2J"
+  operator: string;           // e.g. "Lufthansa"
+  operatorCallsign: string;   // e.g. "Lufthansa"
+  owner: string;
+  categoryDescription: string;
+}
+
+export interface FlightTrackPoint {
+  time: number;          // Unix timestamp (seconds)
+  lat: number;
+  lon: number;
+  altitudeM?: number;
+  heading?: number;
+  onGround: boolean;
+}
+
+// ─── Seismic (USGS Earthquake API) ───
+
+export interface Earthquake {
+  id: string;               // USGS event id
+  mag: number;              // Magnitude
+  place: string;            // Human-readable location description
+  lat: number;
+  lon: number;
+  depth: number;            // Depth in km
+  time: number;             // Unix timestamp (ms)
+  url: string;              // USGS detail page URL
+  tsunami: boolean;         // Tsunami warning flag
+  sig: number;              // Significance score (0-1000+)
+  mmi?: number;             // Modified Mercalli Intensity
+  alertLevel?: 'green' | 'yellow' | 'orange' | 'red';
+}
+
+// ─── Space Weather (NOAA SWPC) ───
+
+export interface SolarFlare {
+  id: string;
+  classType: string;        // C, M, X class
+  peakTime: number;         // Unix timestamp (ms)
+  location?: string;        // e.g. "N15W28"
+  intensity: number;        // e.g. 5.2 for M5.2
+}
+
+export interface GeomagneticStorm {
+  id: string;
+  startTime: number;        // Unix timestamp (ms)
+  endTime?: number;
+  kpIndex: number;          // 0-9 (G1=5, G2=6, G3=7, G4=8, G5=9)
+  scale: string;            // "G1" through "G5" or "Minor" etc
+  description: string;
+}
+
+export interface SpaceWeatherData {
+  solarFlares: SolarFlare[];
+  geomagneticStorms: GeomagneticStorm[];
+  kpIndex?: number;         // Current planetary K-index
+  auroraViewline?: number;  // Latitude of aurora visibility
+  solarWindSpeed?: number;  // km/s
+  solarWindDensity?: number; // protons/cm³
+  timestamp: number;
+}
+
+// ─── Wildfire (NASA FIRMS) ───
+
+export interface Wildfire {
+  id: string;
+  lat: number;
+  lon: number;
+  brightness: number;       // Kelvin (detection temperature)
+  scan: number;             // Scan resolution in degrees
+  track: number;            // Track resolution in degrees
+  acqDate: number;          // Unix timestamp (ms)
+  confidence: 'low' | 'nominal' | 'high' | string;
+  frp: number;              // Fire Radiative Power (MW)
+  satellite: string;        // Satellite source (e.g. "MODIS", "VIIRS")
+  daynight: 'D' | 'N';      // Day or night detection
+}
+
 // ─── Sensor Verification Layer ───
 
 export interface SensorHealth {
@@ -303,6 +404,10 @@ export interface IntegrityUpdate {
   storms?: Storm[];
   lightningStrikes?: LightningStrike[];
   vessels?: Vessel[];
+  aircraft?: Aircraft[];
+  earthquakes?: Earthquake[];
+  spaceWeather?: SpaceWeatherData;
+  wildfires?: Wildfire[];
   newStations?: ClimateStation[];
 }
 

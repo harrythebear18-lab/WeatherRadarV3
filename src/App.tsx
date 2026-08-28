@@ -1,5 +1,7 @@
-import { useState, useCallback, useRef, useEffect } from 'react';
+import { useState, useCallback, useRef, useEffect, useMemo } from 'react';
 import { useWeatherData } from './hooks/useWeatherData';
+import { useGridData } from './hooks/useGridData';
+import { useNetworkData } from './hooks/useNetworkData';
 import WeatherMap from './components/WeatherMap';
 import StatsBar from './components/StatsBar';
 import LayerPanel from './components/LayerPanel';
@@ -14,9 +16,25 @@ import PredictionPanel from './components/PredictionPanel';
 import { MapStyle, WeatherStation, WebcamFeed } from './types';
 import ClimatePanel from './components/ClimatePanel';
 import { ClimateIntegrityPanel } from './components/ClimateIntegrityPanel';
-import { ChevronLeft, ChevronRight, Radio, Video, CloudRain, ShieldCheck, Waves, Activity, Brain } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Radio, Video, CloudRain, ShieldCheck, Waves, Activity, Brain, Zap, Wifi, Network, Gauge, Download } from 'lucide-react';
+import { GridAsset } from './types/grid';
+import AssetDetailPanel from './components/AssetDetailPanel';
+import AssetList from './components/grid/AssetList';
+import IntegrityDashboard from './components/grid/IntegrityDashboard';
+import EnergyMixPanel from './components/grid/EnergyMixPanel';
+import GridAlertPanel from './components/grid/AlertPanel';
+import NetConnectionList from './components/network/ConnectionList';
+import NetNetworkHealth from './components/network/NetworkHealth';
+import NetVPNPanel from './components/network/VPNPanel';
+import NetAlertPanel from './components/network/AlertPanel';
+import NetOutageHistory from './components/network/OutageHistory';
+import NetSpeedTestPanel from './components/network/SpeedTestPanel';
+import NetDNSTestPanel from './components/network/DNSTestPanel';
+import NetBandwidthPanel from './components/network/BandwidthPanel';
+import NetTrafficGraph from './components/network/TrafficGraph';
+import NetStatsBar from './components/network/StatsBar';
 
-type RightPanelTab = 'weather' | 'stations' | 'webcams' | 'verify' | 'climate' | 'integrity' | 'prediction';
+type RightPanelTab = 'weather' | 'stations' | 'webcams' | 'verify' | 'climate' | 'integrity' | 'prediction' | 'grid' | 'gridIntegrity' | 'energy' | 'netConnections' | 'netHealth' | 'netVPN' | 'netSpeedTest' | 'netDNS' | 'netBandwidth';
 
 export default function App() {
   const {
@@ -36,6 +54,10 @@ export default function App() {
     climateStations,
     climateMeasurements,
     climateVessels,
+    aircraft,
+    earthquakes,
+    spaceWeather,
+    wildfires,
     climateIntegrity,
     climateAlerts,
     climateStats,
@@ -55,6 +77,61 @@ export default function App() {
     setMapLocation,
   } = useWeatherData();
 
+  const {
+    assets: gridAssets,
+    measurements: gridMeasurements,
+    measurementHistory: gridMeasurementHistory,
+    interconnects: gridInterconnects,
+    stats: gridStats,
+    isConnected: isGridConnected,
+    alerts: gridAlerts,
+    integrity: gridIntegrity,
+    crossDomainEnabled,
+    toggleCrossDomain,
+  } = useGridData();
+
+  const {
+    connections: netConnections,
+    stats: netStats,
+    trafficHistory: netTrafficHistory,
+    alerts: netAlerts,
+    health: netHealth,
+    outages: netOutages,
+    activeOutage: netActiveOutage,
+    vpnStatus: netVpnStatus,
+    userLocation: netUserLocation,
+    pendingGeoLookups: netPendingGeoLookups,
+    whitelist: netWhitelist,
+    isSnoozed: netIsSnoozed,
+    clearAlerts: clearNetAlerts,
+    snoozeAlerts: snoozeNetAlerts,
+    whitelistProcess: whitelistNetProcess,
+    unwhitelistProcess: unwhitelistNetProcess,
+    refreshVPN: refreshNetVPN,
+  } = useNetworkData();
+
+  // Build asset health map from integrity update
+  const gridAssetHealthMap = useMemo(() => {
+    const m = new Map<string, any>();
+    if (gridIntegrity?.assetHealth) {
+      for (const [id, health] of gridIntegrity.assetHealth) {
+        m.set(id, health);
+      }
+    }
+    return m;
+  }, [gridIntegrity]);
+
+  // Build cross-verification map from integrity update
+  const gridVerificationMap = useMemo(() => {
+    const m = new Map<string, any>();
+    if (gridIntegrity?.crossVerifications) {
+      for (const v of gridIntegrity.crossVerifications) {
+        m.set(v.assetId, v);
+      }
+    }
+    return m;
+  }, [gridIntegrity]);
+
   const [mapStyle, setMapStyle] = useState<MapStyle>('dark');
   const [showLeftSidebar, setShowLeftSidebar] = useState(true);
   const [showRightSidebar, setShowRightSidebar] = useState(true);
@@ -63,6 +140,8 @@ export default function App() {
   const [rightTab, setRightTab] = useState<RightPanelTab>('weather');
   const [selectedStation, setSelectedStation] = useState<WeatherStation | null>(null);
   const [selectedWebcam, setSelectedWebcam] = useState<WebcamFeed | null>(null);
+  const [selectedGridAsset, setSelectedGridAsset] = useState<GridAsset | null>(null);
+  const [aircraftAltitudeFilter, setAircraftAltitudeFilter] = useState<{ min: number; max: number }>({ min: -Infinity, max: Infinity });
 
   const handlePlayPause = useCallback(() => {
     setPlayState(timeControl.playState === 'playing' ? 'paused' : 'playing');
@@ -147,6 +226,8 @@ export default function App() {
               onToggle={toggleLayer}
               mapStyle={mapStyle}
               onMapStyleChange={setMapStyle}
+              aircraftAltitudeFilter={aircraftAltitudeFilter}
+              onAircraftAltitudeFilterChange={setAircraftAltitudeFilter}
             />
             {/* Selected webcam quick view */}
             {selectedWebcam && (
@@ -201,18 +282,42 @@ export default function App() {
               climateStations={climateStations}
               climateMeasurements={climateMeasurements}
               climateVessels={climateVessels}
+              aircraft={aircraft}
+              earthquakes={earthquakes}
+              wildfires={wildfires}
+              spaceWeather={spaceWeather}
+              aircraftAltitudeFilter={aircraftAltitudeFilter}
               climateStats={climateStats}
               selectedLocation={selectedLocation}
               timeControl={timeControl}
               mapStyle={mapStyle}
               predictionUpdate={predictionUpdate}
               onMapClick={handleMapClick}
+              gridAssets={gridAssets}
+              gridMeasurements={gridMeasurements}
+              gridInterconnects={gridInterconnects}
+              gridAssetHealth={gridAssetHealthMap}
+              selectedGridAsset={selectedGridAsset}
+              onSelectGridAsset={setSelectedGridAsset}
+              netConnections={netConnections}
+              netUserLocation={netUserLocation}
             />
             <AlertPanel
               stormCells={stormCells}
               weatherAlerts={weatherData?.alerts}
               layers={layers}
             />
+            {selectedGridAsset && (
+              <AssetDetailPanel
+                asset={selectedGridAsset}
+                measurement={gridMeasurements.get(selectedGridAsset.id)}
+                health={gridAssetHealthMap.get(selectedGridAsset.id)}
+                verification={gridVerificationMap.get(selectedGridAsset.id)}
+                interconnects={gridInterconnects}
+                history={gridMeasurementHistory.get(selectedGridAsset.id) ?? []}
+                onClose={() => setSelectedGridAsset(null)}
+              />
+            )}
           </div>
 
           {/* Bottom time control */}
@@ -250,8 +355,9 @@ export default function App() {
             title="Drag to resize"
           />
           <div style={{ width: rightWidth }} className="flex-shrink-0 flex flex-col bg-cyber-panel border-l border-cyber-border">
-            {/* Tab selector */}
-            <div className="flex flex-wrap border-b border-cyber-border">
+            {/* Tab selector — two rows of 8, equally sized */}
+            <div className="border-b border-cyber-border">
+              <div className="flex">
               <TabButton
                 active={rightTab === 'weather'}
                 onClick={() => setRightTab('weather')}
@@ -294,6 +400,63 @@ export default function App() {
                 icon={Brain}
                 label="Predict"
               />
+              <TabButton
+                active={rightTab === 'grid'}
+                onClick={() => setRightTab('grid')}
+                icon={Zap}
+                label="Grid"
+              />
+              </div>
+              <div className="flex border-t border-cyber-border/30">
+              <TabButton
+                active={rightTab === 'gridIntegrity'}
+                onClick={() => setRightTab('gridIntegrity')}
+                icon={ShieldCheck}
+                label="Grid Ver"
+              />
+              <TabButton
+                active={rightTab === 'energy'}
+                onClick={() => setRightTab('energy')}
+                icon={Activity}
+                label="Energy"
+              />
+              <TabButton
+                active={rightTab === 'netConnections'}
+                onClick={() => setRightTab('netConnections')}
+                icon={Network}
+                label="Net"
+              />
+              <TabButton
+                active={rightTab === 'netHealth'}
+                onClick={() => setRightTab('netHealth')}
+                icon={Gauge}
+                label="Health"
+              />
+              <TabButton
+                active={rightTab === 'netVPN'}
+                onClick={() => setRightTab('netVPN')}
+                icon={ShieldCheck}
+                label="VPN"
+              />
+              <TabButton
+                active={rightTab === 'netSpeedTest'}
+                onClick={() => setRightTab('netSpeedTest')}
+                icon={Download}
+                label="Speed"
+              />
+              <TabButton
+                active={rightTab === 'netDNS'}
+                onClick={() => setRightTab('netDNS')}
+                icon={Wifi}
+                label="DNS"
+              />
+              <TabButton
+                active={rightTab === 'netBandwidth'}
+                onClick={() => setRightTab('netBandwidth')}
+                icon={Activity}
+                label="Traffic"
+              />
+              </div>
             </div>
 
             {/* Tab content */}
@@ -371,6 +534,97 @@ export default function App() {
               {rightTab === 'prediction' && (
                 <PredictionPanel prediction={predictionUpdate} />
               )}
+              {rightTab === 'grid' && (
+                <div className="h-full flex flex-col">
+                  {/* Cross-domain influence toggle */}
+                  <div className="flex items-center justify-between px-3 py-2 border-b border-cyber-border bg-cyber-bg/30">
+                    <div className="flex items-center gap-2">
+                      <CloudRain size={12} className="text-cyber-accent" />
+                      <span className="text-[10px] uppercase tracking-wider text-cyber-text-dim font-bold">Weather → Grid</span>
+                    </div>
+                    <button
+                      onClick={() => toggleCrossDomain(!crossDomainEnabled)}
+                      className={`relative w-9 h-5 rounded-full transition-colors ${crossDomainEnabled ? 'bg-cyber-accent' : 'bg-cyber-border'}`}
+                      title="Toggle cross-domain weather influence on grid risk alerts"
+                    >
+                      <span className={`absolute top-0.5 w-4 h-4 rounded-full bg-white transition-transform ${crossDomainEnabled ? 'translate-x-4' : 'translate-x-0.5'}`} />
+                    </button>
+                  </div>
+                  {crossDomainEnabled && (
+                    <div className="px-3 py-1.5 bg-emerald-900/10 border-b border-emerald-800/20 text-[9px] text-emerald-400">
+                      Cross-domain active — grid assets near storms/lightning will receive weather-correlated risk alerts
+                    </div>
+                  )}
+                  <GridAlertPanel
+                    alerts={gridAlerts}
+                    onClear={() => (window as any).electronAPI?.clearGridAlerts?.()}
+                    snoozeUntil={null}
+                    onSnooze={(mins) => (window as any).electronAPI?.snoozeGridAlerts?.(mins)}
+                    whitelist={[]}
+                    onWhitelist={(id) => (window as any).electronAPI?.whitelistAsset?.(id)}
+                  />
+                  <AssetList
+                    assets={gridAssets}
+                    measurements={gridMeasurements}
+                    selectedAsset={selectedGridAsset}
+                    onSelectAsset={setSelectedGridAsset}
+                    verMap={gridVerificationMap}
+                  />
+                </div>
+              )}
+              {rightTab === 'gridIntegrity' && (
+                <IntegrityDashboard integrity={gridIntegrity} />
+              )}
+              {rightTab === 'energy' && (
+                <div className="h-full overflow-y-auto custom-scrollbar">
+                  <EnergyMixPanel assets={gridAssets} measurements={gridMeasurements} />
+                </div>
+              )}
+              {rightTab === 'netConnections' && (
+                <div className="h-full flex flex-col">
+                  {netStats && <NetStatsBar stats={netStats} isConnected={true} pendingGeoLookups={netPendingGeoLookups} />}
+                  <NetAlertPanel
+                    alerts={netAlerts}
+                    onClear={clearNetAlerts}
+                    snoozeUntil={netIsSnoozed ? Date.now() + 60000 : null}
+                    onSnooze={snoozeNetAlerts}
+                    whitelist={netWhitelist}
+                    onWhitelist={whitelistNetProcess}
+                  />
+                  <NetConnectionList
+                    connections={netConnections}
+                    onSelectConnection={() => {}}
+                    selectedConnection={null}
+                  />
+                </div>
+              )}
+              {rightTab === 'netHealth' && (
+                <div className="h-full overflow-y-auto custom-scrollbar">
+                  <NetNetworkHealth health={netHealth} />
+                  <NetOutageHistory outages={netOutages} activeOutage={netActiveOutage} />
+                </div>
+              )}
+              {rightTab === 'netVPN' && (
+                <div className="h-full overflow-y-auto custom-scrollbar">
+                  <NetVPNPanel vpnStatus={netVpnStatus} onRefresh={refreshNetVPN} />
+                </div>
+              )}
+              {rightTab === 'netSpeedTest' && (
+                <div className="h-full overflow-y-auto custom-scrollbar">
+                  <NetSpeedTestPanel />
+                </div>
+              )}
+              {rightTab === 'netDNS' && (
+                <div className="h-full overflow-y-auto custom-scrollbar">
+                  <NetDNSTestPanel />
+                </div>
+              )}
+              {rightTab === 'netBandwidth' && (
+                <div className="h-full overflow-y-auto custom-scrollbar">
+                  <NetTrafficGraph data={netTrafficHistory} />
+                  <NetBandwidthPanel />
+                </div>
+              )}
             </div>
           </div>
           </>
@@ -395,12 +649,12 @@ function TabButton({
     <button
       onClick={onClick}
       title={label}
-      className={`flex items-center justify-center gap-1 px-1.5 py-2 text-[10px] transition-all ${
+      className={`flex items-center justify-center gap-1 px-1 py-2 text-[10px] transition-all ${
         active
           ? 'bg-cyber-accent/10 text-cyber-accent border-b-2 border-cyber-accent'
           : 'text-cyber-text-dim hover:text-cyber-text hover:bg-cyber-border border-b-2 border-transparent'
       }`}
-      style={{ flex: '1 1 0', minWidth: '40px' }}
+      style={{ flex: '1 1 0', minWidth: 0 }}
     >
       <Icon size={12} />
       <span className="truncate">{label}</span>

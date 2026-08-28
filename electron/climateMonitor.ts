@@ -1,6 +1,6 @@
-import { ClimateStation, ClimateMeasurement, ClimateStats, TrafficDataPoint, ClimateAlert, DataSource, IntegritySummary, IntegrityUpdate, SensorHealth, DataFlowHealth, CrossVerification, Storm, LightningStrike, Vessel, RegionalAverage } from './climateTypes';
+import { ClimateStation, ClimateMeasurement, ClimateStats, TrafficDataPoint, ClimateAlert, DataSource, IntegritySummary, IntegrityUpdate, SensorHealth, DataFlowHealth, CrossVerification, Storm, LightningStrike, Vessel, RegionalAverage, Aircraft, Earthquake, SpaceWeatherData, Wildfire } from './climateTypes';
 import { ErddapFetcher } from './dataFetcher';
-import { WeatherFetcher, StormFetcher, LightningFetcher } from './weatherFetcher';
+import { WeatherFetcher, StormFetcher, LightningFetcher, AircraftFetcher, SeismicFetcher, SpaceWeatherFetcher, WildfireFetcher } from './weatherFetcher';
 import { SensorVerifier } from './sensorVerifier';
 import { DataFlowMonitor } from './dataFlowMonitor';
 import { ResultsVerifier } from './resultsVerifier';
@@ -52,7 +52,14 @@ export class ClimateMonitor {
   private lastIntegritySummary: IntegritySummary | null = null;
   private lastStorms: Storm[] = [];
   private lastLightning: LightningStrike[] = [];
+  private lastAircraft: Aircraft[] = [];
   private lastVessels: Vessel[] = [];
+  private lastEarthquakes: Earthquake[] = [];
+  private lastSpaceWeather: SpaceWeatherData | null = null;
+  private lastWildfires: Wildfire[] = [];
+
+  // Viewport bounds set by the renderer — used to cull vessels/aircraft before sending over IPC
+  private viewportBounds: { n: number; s: number; e: number; w: number } | null = null;
 
   constructor(
     onUpdate: (stations: ClimateStation[], measurements: [string, ClimateMeasurement][], stats: ClimateStats) => void,
@@ -112,6 +119,64 @@ export class ClimateMonitor {
 
   isSnoozed(): boolean {
     return Date.now() < this.snoozeUntil;
+  }
+
+  // Expose latest weather data for cross-domain influence (Phase 3)
+  getStorms(): Storm[] {
+    return this.lastStorms;
+  }
+
+  getLightning(): LightningStrike[] {
+    return this.lastLightning;
+  }
+
+  getAircraft(): Aircraft[] {
+    return this.lastAircraft;
+  }
+
+  getEarthquakes(): Earthquake[] {
+    return this.lastEarthquakes;
+  }
+
+  getSpaceWeather(): SpaceWeatherData | null {
+    return this.lastSpaceWeather;
+  }
+
+  getWildfires(): Wildfire[] {
+    return this.lastWildfires;
+  }
+
+  /** Called by the renderer via IPC to set the current map viewport bounds. */
+  setViewportBounds(bounds: { n: number; s: number; e: number; w: number } | null) {
+    this.viewportBounds = bounds;
+    // Also update the AircraftFetcher so it queries OpenSky with a bounding box
+    // (dramatically reduces fetch payload and API credits)
+    AircraftFetcher.setBounds(bounds);
+  }
+
+  /** Cull an array of lat/lon objects to the current viewport (with padding). Returns all if no viewport set. */
+  private cullToViewport<T extends { lat: number; lon: number }>(items: T[], padDeg = 10): T[] {
+    if (!this.viewportBounds) return items;
+    const { n, s, e, w } = this.viewportBounds;
+    // Handle viewport padding and longitude wrapping
+    const south = s - padDeg;
+    const north = n + padDeg;
+    const west = w - padDeg;
+    const east = e + padDeg;
+    // If viewport spans most of the globe, just return everything
+    if (north - south > 170) return items;
+    return items.filter((item) => {
+      if (item.lat < south || item.lat > north) return false;
+      // Handle longitude wrap-around
+      if (west < -180 && east > 180) return true;
+      if (west < -180) {
+        return item.lon >= west + 360 || item.lon <= east;
+      }
+      if (east > 180) {
+        return item.lon >= west || item.lon <= east - 360;
+      }
+      return item.lon >= west && item.lon <= east;
+    });
   }
 
   private async fetchAll() {
@@ -223,14 +288,22 @@ export class ClimateMonitor {
 
     this.applyInvalidation(allStations, allMeasurements, crossVerifications);
 
-    const [storms, lightning, vessels] = await Promise.all([
+    const [storms, lightning, vessels, aircraft, earthquakes, spaceWeather, wildfires] = await Promise.all([
       StormFetcher.fetchActiveStorms(),
       LightningFetcher.fetchRecent(),
       VesselFetcher.fetchVessels(),
+      AircraftFetcher.fetchAircraft(),
+      SeismicFetcher.fetchRecent(),
+      SpaceWeatherFetcher.fetch(),
+      WildfireFetcher.fetchRecent(),
     ]);
     this.lastStorms = storms;
     this.lastLightning = lightning;
     this.lastVessels = vessels;
+    this.lastAircraft = aircraft;
+    this.lastEarthquakes = earthquakes;
+    this.lastSpaceWeather = spaceWeather;
+    this.lastWildfires = wildfires;
 
     const summary = this.computeIntegritySummary(sensorHealth, dataFlowResults, crossVerifications);
     this.lastIntegritySummary = summary;
@@ -245,7 +318,11 @@ export class ClimateMonitor {
       timestamp: Date.now(),
       storms,
       lightningStrikes: lightning,
-      vessels,
+      vessels: this.cullToViewport(vessels),
+      aircraft: this.cullToViewport(aircraft),
+      earthquakes,
+      spaceWeather,
+      wildfires: this.cullToViewport(wildfires),
       newStations,
     });
 

@@ -1,5 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
-import { RadarData, WeatherData, VerifiedWeatherData, SearchResult, StormCell, LayerState, TimeControlState, PlayState, DataVerification, WeatherStation, ClimateStats, TrafficDataPoint } from '../types';
+import { RadarData, WeatherData, VerifiedWeatherData, SearchResult, StormCell, LayerState, TimeControlState, PlayState, DataVerification, WeatherStation, ClimateStats, TrafficDataPoint, Aircraft, Earthquake, SpaceWeatherData, Wildfire } from '../types';
 import { PredictionUpdate } from '../types/prediction';
 import { fetchRadarData } from '../api/rainviewer';
 import { fetchWeather, searchLocations, reverseGeocode } from '../api/openmeteo';
@@ -27,6 +27,11 @@ export function useWeatherData() {
   const [isClimateConnected, setIsClimateConnected] = useState(false);
   const [lastClimateUpdate, setLastClimateUpdate] = useState<number | null>(null);
   const [climateVessels, setClimateVessels] = useState<any[]>([]);
+  const [aircraft, setAircraft] = useState<Aircraft[]>([]);
+  const [earthquakes, setEarthquakes] = useState<Earthquake[]>([]);
+  const [spaceWeather, setSpaceWeather] = useState<SpaceWeatherData | null>(null);
+  const [wildfires, setWildfires] = useState<Wildfire[]>([]);
+  const [aircraftWeatherAlerts, setAircraftWeatherAlerts] = useState<any[]>([]);
   const [climateIntegrity, setClimateIntegrity] = useState<any>(null);
   const [climateAlerts, setClimateAlerts] = useState<any[]>([]);
   const [climateStats, setClimateStats] = useState<ClimateStats | null>(null);
@@ -59,7 +64,20 @@ export function useWeatherData() {
     weatherStations: true,
     carbonStations: true,
     vessels: false,
+    aircraft: false,
+    earthquakes: false,
+    wildfires: false,
+    spaceWeather: false,
     regionTemps: true,
+    // Grid layers — off by default, user toggles them on
+    powerPlants: false,
+    substations: false,
+    dataCenters: false,
+    aiCenters: false,
+    renewableFarms: false,
+    batteryStorage: false,
+    gridInterconnects: false,
+    networkConnections: false,
   });
 
   const [timeControl, setTimeControl] = useState<TimeControlState>({
@@ -262,6 +280,60 @@ export function useWeatherData() {
         timestamp: v.timestamp ?? Date.now(),
       }));
       setClimateVessels(vessels);
+
+      const aircraftList = (data.aircraft ?? []).map((a: any) => ({
+        icao24: a.icao24 ?? '',
+        callsign: a.callsign ?? 'Unknown',
+        lat: a.lat,
+        lon: a.lon,
+        altitudeM: a.altitudeM,
+        altitudeFt: a.altitudeFt,
+        velocityMs: a.velocityMs,
+        heading: a.heading,
+        verticalRate: a.verticalRate,
+        onGround: a.onGround ?? false,
+        originCountry: a.originCountry ?? '',
+        lastContact: a.lastContact ?? Date.now(),
+        firstSeen: a.firstSeen ?? Date.now(),
+      }));
+      setAircraft(aircraftList);
+
+      if (data.earthquakes) {
+        setEarthquakes(data.earthquakes.map((e: any) => ({
+          id: e.id,
+          mag: e.mag,
+          place: e.place,
+          lat: e.lat,
+          lon: e.lon,
+          depth: e.depth,
+          time: e.time,
+          url: e.url,
+          tsunami: e.tsunami,
+          sig: e.sig,
+          mmi: e.mmi,
+          alertLevel: e.alertLevel,
+        })));
+      }
+
+      if (data.spaceWeather) {
+        setSpaceWeather(data.spaceWeather);
+      }
+
+      if (data.wildfires) {
+        setWildfires(data.wildfires.map((w: any) => ({
+          id: w.id,
+          lat: w.lat,
+          lon: w.lon,
+          brightness: w.brightness,
+          scan: w.scan,
+          track: w.track,
+          acqDate: w.acqDate,
+          confidence: w.confidence,
+          frp: w.frp,
+          satellite: w.satellite,
+          daynight: w.daynight,
+        })));
+      }
     });
 
     const unsubAlert = api.onClimateAlert((alert: any) => {
@@ -276,12 +348,17 @@ export function useWeatherData() {
       setPredictionUpdate(data);
     });
 
+    const unsubAircraftWx = api.onAircraftWeatherAlerts?.((data: any) => {
+      setAircraftWeatherAlerts(data);
+    });
+
     return () => {
       unsubUpdate?.();
       unsubIntegrity?.();
       unsubAlert?.();
       unsubTraffic?.();
       unsubPrediction?.();
+      unsubAircraftWx?.();
     };
   }, [selectedLocation]);
 
@@ -422,6 +499,11 @@ export function useWeatherData() {
     climateStations,
     climateMeasurements,
     climateVessels,
+    aircraft,
+    earthquakes,
+    spaceWeather,
+    wildfires,
+    aircraftWeatherAlerts,
     climateIntegrity,
     climateAlerts,
     climateStats,

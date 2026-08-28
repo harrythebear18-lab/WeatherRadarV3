@@ -1,11 +1,13 @@
 import { LayerState, MapStyle } from '../types';
-import { Radar, Satellite, Thermometer, Wind, Cloud, Gauge, Zap, Map, Droplets, Eye, CloudRain, Snowflake, AlertTriangle, Flower, Waves, Anchor, Ship, CloudSun, FlaskConical, Globe } from 'lucide-react';
+import { Radar, Satellite, Thermometer, Wind, Cloud, Gauge, Zap, Map, Droplets, Eye, CloudRain, Snowflake, AlertTriangle, Flower, Waves, Anchor, Ship, CloudSun, FlaskConical, Globe, Factory, TowerControl, Server, Cpu, Leaf, BatteryCharging, Network, Wifi, Plane, Flame, Activity, Sun } from 'lucide-react';
 
 interface LayerPanelProps {
   layers: LayerState;
   onToggle: (key: keyof LayerState) => void;
   mapStyle: MapStyle;
   onMapStyleChange: (style: MapStyle) => void;
+  aircraftAltitudeFilter?: { min: number; max: number };
+  onAircraftAltitudeFilterChange?: (filter: { min: number; max: number }) => void;
 }
 
 const LAYER_CONFIG: { key: keyof LayerState; label: string; icon: typeof Radar; color: string; available: boolean; note?: string }[] = [
@@ -37,6 +39,19 @@ const LAYER_CONFIG: { key: keyof LayerState; label: string; icon: typeof Radar; 
   { key: 'weatherStations', label: 'Land Weather', icon: CloudSun, color: 'text-lime-400', available: true },
   { key: 'carbonStations', label: 'CO2', icon: FlaskConical, color: 'text-pink-400', available: true },
   { key: 'vessels', label: 'Vessels', icon: Ship, color: 'text-cyber-accent-dim', available: true },
+  { key: 'aircraft', label: 'Aircraft', icon: Plane, color: 'text-sky-400', available: true, note: 'ADS-B (OpenSky)' },
+  { key: 'earthquakes', label: 'Seismic', icon: Activity, color: 'text-red-400', available: true, note: 'USGS earthquakes' },
+  { key: 'wildfires', label: 'Wildfires', icon: Flame, color: 'text-orange-400', available: true, note: 'NASA FIRMS' },
+  { key: 'spaceWeather', label: 'Space Wx', icon: Sun, color: 'text-amber-300', available: true, note: 'NOAA SWPC' },
+  // Power grid / infrastructure layers (from GridMonitor)
+  { key: 'powerPlants', label: 'Power Plants', icon: Factory, color: 'text-amber-400', available: true, note: 'Grid layer' },
+  { key: 'substations', label: 'Substations', icon: TowerControl, color: 'text-cyan-400', available: true, note: 'Grid layer' },
+  { key: 'dataCenters', label: 'Data Centers', icon: Server, color: 'text-pink-400', available: true, note: 'Grid layer' },
+  { key: 'aiCenters', label: 'AI Centers', icon: Cpu, color: 'text-red-400', available: true, note: 'Grid layer' },
+  { key: 'renewableFarms', label: 'Renewables', icon: Leaf, color: 'text-emerald-400', available: true, note: 'Grid layer' },
+  { key: 'batteryStorage', label: 'Batteries', icon: BatteryCharging, color: 'text-purple-400', available: true, note: 'Grid layer' },
+  { key: 'gridInterconnects', label: 'Grid Links', icon: Network, color: 'text-cyber-text-dim', available: true, note: 'Grid interconnects' },
+  { key: 'networkConnections', label: 'Net Connections', icon: Wifi, color: 'text-cyan-400', available: true, note: 'Active TCP/UDP arcs' },
 ];
 
 const MAP_STYLES: { value: MapStyle; label: string }[] = [
@@ -46,7 +61,7 @@ const MAP_STYLES: { value: MapStyle; label: string }[] = [
   { value: 'topo', label: 'Topo' },
 ];
 
-export default function LayerPanel({ layers, onToggle, mapStyle, onMapStyleChange }: LayerPanelProps) {
+export default function LayerPanel({ layers, onToggle, mapStyle, onMapStyleChange, aircraftAltitudeFilter, onAircraftAltitudeFilterChange }: LayerPanelProps) {
   return (
     <div className="bg-cyber-panel border-b border-cyber-border p-3">
       <div className="flex items-center gap-2 mb-2">
@@ -80,6 +95,30 @@ export default function LayerPanel({ layers, onToggle, mapStyle, onMapStyleChang
           </button>
         ))}
       </div>
+
+      {/* Aircraft altitude filter — shown when aircraft layer is active */}
+      {layers.aircraft && aircraftAltitudeFilter && onAircraftAltitudeFilterChange && (
+        <div className="flex items-center gap-2 mt-2 px-1">
+          <Plane size={11} className="text-sky-400 flex-shrink-0" />
+          <span className="text-[9px] text-cyber-text-dim uppercase tracking-wider">Alt Filter:</span>
+          <select
+            value={`${aircraftAltitudeFilter.min}_${aircraftAltitudeFilter.max}`}
+            onChange={(e) => {
+              const [min, max] = e.target.value.split('_').map(Number);
+              onAircraftAltitudeFilterChange({ min, max });
+            }}
+            className="text-[10px] bg-cyber-bg border border-cyber-border rounded px-1 py-0.5 text-cyber-text"
+          >
+            <option value="-Infinity_Infinity">All Altitudes</option>
+            <option value="0_5000">Ground - 5k ft</option>
+            <option value="5000_15000">5k - 15k ft</option>
+            <option value="15000_30000">15k - 30k ft</option>
+            <option value="30000_50000">30k - 50k ft</option>
+            <option value="0_15000">Below 15k ft (GA)</option>
+            <option value="30000_Infinity">Above 30k ft (Cruise)</option>
+          </select>
+        </div>
+      )}
 
       <div className="flex items-center gap-1.5 mt-2.5 pt-2.5 border-t border-cyber-border">
         <span className="text-xs text-cyber-text-dim mr-1">Base:</span>
