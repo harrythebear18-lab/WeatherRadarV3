@@ -146,6 +146,15 @@ export class ClimateMonitor {
     return this.lastWildfires;
   }
 
+  // Expose stations + measurements for the HTTP server (HyperForge integration)
+  getStations(): ClimateStation[] {
+    return this.stations;
+  }
+
+  getMeasurements(): Map<string, ClimateMeasurement> {
+    return this.measurements;
+  }
+
   /** Called by the renderer via IPC to set the current map viewport bounds. */
   setViewportBounds(bounds: { n: number; s: number; e: number; w: number } | null) {
     this.viewportBounds = bounds;

@@ -15,6 +15,7 @@ import { generateSpaceWeatherGridAlerts } from './grid/spaceWeatherGridInfluence
 import { generateWeatherAircraftAlerts } from './grid/weatherAircraftInfluence';
 import { Storm, LightningStrike } from './climateTypes';
 import { AircraftFetcher } from './weatherFetcher';
+import { WeatherHttpServer } from './weatherHttpServer';
 import { GeoIPService } from './network/geoip';
 import { NetworkMonitor } from './network/networkMonitor';
 import { VPNDetector } from './network/vpnDetector';
@@ -33,6 +34,7 @@ let vpnDetector: VPNDetector | null = null;
 let speedTestService: SpeedTestService | null = null;
 let dnsTestService: DNSTestService | null = null;
 let notificationService: NotificationService | null = null;
+let weatherHttpServer: WeatherHttpServer | null = null;
 
 function createWindow() {
   mainWindow = new BrowserWindow({
@@ -134,6 +136,14 @@ app.whenReady().then(() => {
     }
   );
   climateMonitor.start();
+
+  // Start the Weather HTTP Server — exposes weather data to external consumers
+  // (e.g. HyperForge engine via weather_bridge.exe). Runs on localhost:7777.
+  weatherHttpServer = new WeatherHttpServer(climateMonitor);
+  weatherHttpServer.start(7777).catch(err => {
+    console.error('[Main] Weather HTTP server failed to start:', err.message);
+    weatherHttpServer = null;
+  });
 
   // Start the Prediction Engine — runs radar nowcast, storm track, climate anomaly, and sensor failure predictions
   predictionEngine = new PredictionEngine((update: PredictionUpdate) => {
@@ -277,6 +287,10 @@ app.on('window-all-closed', () => {
   if (networkMonitor) {
     networkMonitor.stop();
     networkMonitor = null;
+  }
+  if (weatherHttpServer) {
+    weatherHttpServer.stop();
+    weatherHttpServer = null;
   }
   if (process.platform !== 'darwin') {
     app.quit();
