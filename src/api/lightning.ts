@@ -46,6 +46,8 @@ export class LightningFeed {
   private cleanupTimer: ReturnType<typeof setInterval> | null = null;
   private isRunning = false;
   private totalStrikes = 0;
+  private notifyTimer: ReturnType<typeof setTimeout> | null = null;
+  private notifyPending = false;
 
   start() {
     if (this.isRunning) return;
@@ -69,6 +71,10 @@ export class LightningFeed {
     if (this.cleanupTimer) {
       clearInterval(this.cleanupTimer);
       this.cleanupTimer = null;
+    }
+    if (this.notifyTimer) {
+      clearTimeout(this.notifyTimer);
+      this.notifyTimer = null;
     }
   }
 
@@ -166,9 +172,22 @@ export class LightningFeed {
   }
 
   private notifyHandlers() {
+    // Throttle: only notify at most once per second to avoid flooding React
+    // with re-renders when lightning is active (hundreds of strikes/sec)
+    if (this.notifyTimer) {
+      this.notifyPending = true;
+      return;
+    }
+    this.notifyPending = false;
     for (const handler of this.handlers) {
       handler(this.strikes);
     }
+    this.notifyTimer = setTimeout(() => {
+      this.notifyTimer = null;
+      if (this.notifyPending) {
+        this.notifyHandlers();
+      }
+    }, 1000);
   }
 }
 

@@ -5,6 +5,24 @@ const NWS_API = 'https://api.weather.gov';
 const OPEN_METEO_FORECAST = 'https://api.open-meteo.com/v1/forecast';
 const METNO_API = 'https://api.met.no/weatherapi/locationforecast/2.0/compact';
 
+/**
+ * Check if a lat/lon is within US territory where NWS has station coverage.
+ * Uses tight per-region bounding boxes to avoid 400 errors over open ocean.
+ */
+function isUSLocation(lat: number, lon: number): boolean {
+  // CONUS (contiguous US)
+  if (lat >= 24 && lat <= 50 && lon >= -125 && lon <= -66) return true;
+  // Alaska
+  if (lat >= 51 && lat <= 72 && lon >= -180 && lon <= -130) return true;
+  // Hawaii (rough box)
+  if (lat >= 18 && lat <= 23 && lon >= -161 && lon <= -154) return true;
+  // Puerto Rico / USVI
+  if (lat >= 17 && lat <= 19 && lon >= -68 && lon <= -64) return true;
+  // Guam / Pacific territories
+  if (lat >= 13 && lat <= 21 && lon >= 144 && lon <= 146) return true;
+  return false;
+}
+
 interface NWSStation {
   properties: {
     stationIdentifier: string;
@@ -17,8 +35,9 @@ interface NWSStation {
 export async function fetchNearbyStations(lat: number, lon: number, radius: number = 50): Promise<WeatherStation[]> {
   const stations: WeatherStation[] = [];
 
-  // Try NWS API (US stations) — NWS only covers the US
-  const isUS = lat >= 17 && lat <= 72 && lon >= -180 && lon <= -66;
+  // Try NWS API (US stations) — NWS only covers US territory
+  // Tight bounding boxes per US region to avoid 400s over open ocean
+  const isUS = isUSLocation(lat, lon);
   if (isUS) {
     try {
       const params = new URLSearchParams({

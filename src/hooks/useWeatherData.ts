@@ -94,6 +94,12 @@ export function useWeatherData() {
   const weatherIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const playIntervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
+  // Ref to current layers so IPC callbacks can check layer state without stale closures
+  const layersRef = useRef(layers);
+  layersRef.current = layers;
+  // Ref to track last crossValidateWeather time to throttle calls
+  const lastCrossValidateRef = useRef(0);
+
   const loadRadarData = useCallback(async () => {
     try {
       const data = await fetchRadarData();
@@ -231,7 +237,12 @@ export function useWeatherData() {
       setClimateMeasurements(data.measurements ?? []);
       setClimateStats(data.stats ?? null);
 
+      // Throttle crossValidateWeather to at most once per 5 minutes
+      // (it makes multiple API calls and runs on every 4-min climate cycle)
       if (selectedLocation) {
+        const now = Date.now();
+        if (now - lastCrossValidateRef.current < 5 * 60 * 1000) return;
+        lastCrossValidateRef.current = now;
         setIsVerifying(true);
         crossValidateWeather(selectedLocation.latitude, selectedLocation.longitude)
           .then(({ verification: ver }) => {
@@ -247,6 +258,8 @@ export function useWeatherData() {
       setLastClimateUpdate(data.timestamp ?? Date.now());
       setClimateIntegrity(data);
 
+      const ll = layersRef.current;
+
       // Merge climate tracker storms into the weather radar
       const storms = (data.storms ?? []).map((s: any) => ({
         id: `climate-${s.id}`,
@@ -260,45 +273,54 @@ export function useWeatherData() {
       }));
       setClimateStorms(storms);
 
-      const lightning = (data.lightningStrikes ?? []).map((l: any) => ({
-        lat: l.lat,
-        lon: l.lon,
-        time: l.timestamp ?? Date.now(),
-      }));
-      setClimateLightning(lightning);
+      // Only map lightning if the lightning layer is enabled
+      if (ll.lightning) {
+        const lightning = (data.lightningStrikes ?? []).map((l: any) => ({
+          lat: l.lat,
+          lon: l.lon,
+          time: l.timestamp ?? Date.now(),
+        }));
+        setClimateLightning(lightning);
+      }
 
-      const vessels = (data.vessels ?? []).map((v: any) => ({
-        imo: v.imo ?? '',
-        name: v.name ?? 'Unknown',
-        lat: v.lat,
-        lon: v.lon,
-        speed: v.speed,
-        course: v.course,
-        vesselType: v.vesselType,
-        flag: v.flag,
-        destination: v.destination,
-        timestamp: v.timestamp ?? Date.now(),
-      }));
-      setClimateVessels(vessels);
+      // Skip vessel mapping entirely if layer is off (saves 12k+ object allocations)
+      if (ll.vessels) {
+        const vessels = (data.vessels ?? []).map((v: any) => ({
+          imo: v.imo ?? '',
+          name: v.name ?? 'Unknown',
+          lat: v.lat,
+          lon: v.lon,
+          speed: v.speed,
+          course: v.course,
+          vesselType: v.vesselType,
+          flag: v.flag,
+          destination: v.destination,
+          timestamp: v.timestamp ?? Date.now(),
+        }));
+        setClimateVessels(vessels);
+      }
 
-      const aircraftList = (data.aircraft ?? []).map((a: any) => ({
-        icao24: a.icao24 ?? '',
-        callsign: a.callsign ?? 'Unknown',
-        lat: a.lat,
-        lon: a.lon,
-        altitudeM: a.altitudeM,
-        altitudeFt: a.altitudeFt,
-        velocityMs: a.velocityMs,
-        heading: a.heading,
-        verticalRate: a.verticalRate,
-        onGround: a.onGround ?? false,
-        originCountry: a.originCountry ?? '',
-        lastContact: a.lastContact ?? Date.now(),
-        firstSeen: a.firstSeen ?? Date.now(),
-      }));
-      setAircraft(aircraftList);
+      // Skip aircraft mapping entirely if layer is off (saves 13k+ object allocations)
+      if (ll.aircraft) {
+        const aircraftList = (data.aircraft ?? []).map((a: any) => ({
+          icao24: a.icao24 ?? '',
+          callsign: a.callsign ?? 'Unknown',
+          lat: a.lat,
+          lon: a.lon,
+          altitudeM: a.altitudeM,
+          altitudeFt: a.altitudeFt,
+          velocityMs: a.velocityMs,
+          heading: a.heading,
+          verticalRate: a.verticalRate,
+          onGround: a.onGround ?? false,
+          originCountry: a.originCountry ?? '',
+          lastContact: a.lastContact ?? Date.now(),
+          firstSeen: a.firstSeen ?? Date.now(),
+        }));
+        setAircraft(aircraftList);
+      }
 
-      if (data.earthquakes) {
+      if (ll.earthquakes && data.earthquakes) {
         setEarthquakes(data.earthquakes.map((e: any) => ({
           id: e.id,
           mag: e.mag,
@@ -319,7 +341,7 @@ export function useWeatherData() {
         setSpaceWeather(data.spaceWeather);
       }
 
-      if (data.wildfires) {
+      if (ll.wildfires && data.wildfires) {
         setWildfires(data.wildfires.map((w: any) => ({
           id: w.id,
           lat: w.lat,
